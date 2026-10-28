@@ -1937,6 +1937,20 @@ function App() {
   const [mName, setMName] = useState("");
   const [mPrice, setMPrice] = useState("");
   const [mQty, setMQty] = useState("1");
+  /* ⭐⭐ 안전장치 264 (2026-10-28 44차 · 할인쿠폰 · 📌 사장님 요청)
+     「팔아웃 반바지·긴바지·후드티 3종이면 상품을 따로 추가하지 않고 깎아 주고 싶다」.
+     📌 사장님 결정 — 쿠폰은 «미리 등록»해 두고 손님에게 «한 번 눌러» 적용 · 정액/정률 둘 다 ·
+        % 는 10원 단위 «내림» · 목록은 «이 PC 크롬에만» 저장(서버 안 감) · 조건이 깨져도 «확인하지 않는다».
+     ⭐ 쿠폰 = 가격이 «음수»인 특별 주문 줄 {coupon:true, qty:1, productId 없음}.
+        그래서 상단바·정산서·결산·요약본의 합계가 «저절로» 맞는다(합계는 전부 price*qty 의 합이다).
+        ⚠ 대신 «상품 몫»을 세는 곳 — 출고 엑셀·창고 체크리스트·수량 합계 — 에서는 «빠져야» 한다(t_coupon).
+     ⚠ 할인액은 눌렀을 때 «얼린다» — 적용 뒤 상품이 늘거나 줄어도 다시 계산하지 않는다(결정: 확인 안 함). */
+  const [coupons, setCoupons] = useState([]); // [{id, name, kind: "amt"|"pct", value}]
+  const [couponOpen, setCouponOpen] = useState(false);
+  const [cpName, setCpName] = useState("");
+  const [cpKind, setCpKind] = useState("amt");
+  const [cpValue, setCpValue] = useState("");
+  const couponLoaded = useRef(false);
   const [printMode, setPrintMode] = useState(false);
   const [acctOpen, setAcctOpen] = useState(false); // 📊 회계 화면 (0-7 2단계)
   const [acctOnlyMissing, setAcctOnlyMissing] = useState(false); // 「미입력만 보기」
@@ -4402,6 +4416,66 @@ function App() {
       warnSimilarNick(n);
     }
   };
+  /* ⭐ 안전장치 264 — 쿠폰 할인액 계산 «한 곳». 화면 미리보기와 실제 적용이 같은 함수를 쓴다(판정을 두 벌로 만들지 않는다).
+        list = 그 손님의 «현재 주문»(취소·출고완료 제외 · byNick 와 같은 뜻).
+        · 정액 = 값 그대로 · 정률 = 쿠폰이 아닌 «상품 합계» × % 를 10원 단위로 «내림»(📌 사장님 결정)
+        · 상한 = 지금 남은 금액(이미 붙은 쿠폰까지 뺀 합계) — 더 깎으면 «음수 총액»이 된다
+        ⚠ 정률은 정수 % 만 받는다. 정수끼리 곱해 1000 으로 나누면 부동소수점 오차 없이 내림이 맞는다. */
+  const couponDiscountOf = (cp, list) => {
+    const prodSum = list.filter(o => !o.coupon).reduce((s, o) => s + o.price * o.qty, 0);
+    const room = list.reduce((s, o) => s + o.price * o.qty, 0);
+    const raw = cp.kind === "pct" ? Math.floor(prodSum * Number(cp.value) / 1000) * 10 : Math.floor(Number(cp.value));
+    return Math.max(0, Math.min(raw, room));
+  };
+  const applyCoupon = cp => {
+    const n = resolveNick(nick);
+    if (!n) {
+      nickRef.current && nickRef.current.focus();
+      return;
+    }
+    const amt = couponDiscountOf(cp, byNick[n] || []);
+    if (amt <= 0) {
+      showToast(`「${n}」 할인할 금액이 없습니다 — 상품을 먼저 담아 주세요`);
+      return;
+    }
+    const rid = uid();
+    /* 연달아 눌러도 상한이 지켜지게, 실제 줄은 «가장 최근 주문 목록»(os)으로 다시 계산해서 넣는다 */
+    setOrders(os => {
+      const live = os.filter(o => o.nick === n && !o.canceled && !o.done);
+      const a = couponDiscountOf(cp, live);
+      if (a <= 0) return os;
+      return [...os, {
+        id: rid,
+        nick: n,
+        name: "🎟 " + cp.name,
+        price: -a,
+        qty: 1,
+        canceled: false,
+        ts: Date.now(),
+        coupon: true,
+        couponId: cp.id
+      }];
+    });
+    flashRecent(rid);
+    showToast(`🎟 「${n}」 ${cp.name} −${won(amt)}원`);
+  };
+  const addCouponDef = () => {
+    const nm = cpName.trim();
+    const v = parseInt(cpValue, 10);
+    if (!nm || !(v > 0)) return;
+    if (cpKind === "pct" && v > 100) {
+      showToast("할인율은 100% 까지입니다");
+      return;
+    }
+    setCoupons(cs => [...cs, {
+      id: uid(),
+      name: nm,
+      kind: cpKind,
+      value: v
+    }]);
+    setCpName("");
+    setCpValue("");
+  };
   /* ⚠ 안전장치 204 — 잠긴 줄은 수량·취소·삭제를 «코어에서» 막는다.
         화면 버튼을 숨기는 것만으로는 한 겹이다. 다른 경로가 생겨도 여기서 걸린다. */
   const chgQty = (id, d) => {
@@ -4410,6 +4484,10 @@ function App() {
       warnKeepLocked(lk);
       return;
     }
+    {
+      const cu = orders.find(x => x.id === id);
+      if (cu && cu.coupon) return;
+    } // 264 — 쿠폰은 수량이 없다(화면 버튼도 잠겨 있다)
     /* ⭐ 안전장치 217 — 재고를 넘기면 «알려는» 준다. 📌 사장님 결정으로 **막지는 않는다**. */
     if (d > 0) {
       const o = orders.find(x => x.id === id);
@@ -5018,6 +5096,7 @@ function App() {
   const pivot = useMemo(() => {
     const m = {};
     activeOrders.forEach(o => {
+      if (o.coupon) return; // 264 — 쿠폰은 창고에서 «담을 물건»이 아니다
       const c = cust(o.nick);
       if (!c.notified) return;
       /* ⚠ 35차 — 여기 있던 `if (isShipped(o.nick)) return;` 을 뺐다. «실효가 없었다» —
@@ -5048,9 +5127,12 @@ function App() {
         아래 「안전장치 250」 블록을 봐라. */
 
   // 택배 출고 대상 = 입금 완료자. 단 픽업수령(직접 방문)은 택배를 안 보내므로 제외.
-  const paidLines = useMemo(() => activeOrders.filter(o => {
+  const paidLines = useMemo(
+  /* 264 — 쿠폰 줄은 «출고 목록»에 절대 안 들어간다. 이 목록 하나가 롯데·CJ 시트·발주서·인쇄·후보 명단의 뿌리다.
+     ⚠ 들어가면 «쿠폰_1개» 가 운송장 접수 줄로 나가 오배송·이중 접수가 된다. */
+  () => activeOrders.filter(o => {
     const c = cust(o.nick);
-    return c.paid && !c.pickup;
+    return c.paid && !c.pickup && !o.coupon;
   }), [activeOrders, customers]);
 
   // 출고 선택 모드: 전체(기본) 또는 체크한 사람만
@@ -5173,11 +5255,14 @@ function App() {
         amt: 0,
         paidQty: 0,
         unpaidQty: 0,
-        buyers: new Set()
+        buyers: new Set(),
+        coupon: !!o.coupon
       };
       pmap[k].qty += o.qty;
       pmap[k].amt += o.price * o.qty;
-      pmap[k].paidQty += o.qty;
+      /* 264 — 쿠폰 줄은 «금액»(음수)만 상품 시트에 들어온다. 개수(paidQty)에는 안 센다.
+         ⚠ qty 는 일부러 그대로 둔다 — 마진 계산(price*qty)이 이 값을 쓴다. 표시할 때만 0 으로 본다. */
+      pmap[k].paidQty += o.coupon ? 0 : o.qty;
       pmap[k].buyers.add(o.nick);
     });
     return Object.values(pmap).sort((a, b) => b.amt - a.amt || a.name.localeCompare(b.name, "ko") || b.price - a.price);
@@ -5208,7 +5293,7 @@ function App() {
           그 몫은 `keepGoods`·`keepPaid` 로 따로 잡힌다. */
     const acctOrders = orders.filter(o => goodsOrderOf(o, cust(o.nick)));
     const unpaidOrders = orders.filter(o => !o.canceled && !paidOrder(o));
-    const unpaidQtySum = unpaidOrders.reduce((s, o) => s + o.qty, 0);
+    const unpaidQtySum = unpaidOrders.reduce((s, o) => s + (o.coupon ? 0 : o.qty), 0);
     const unpaidAmtSum = unpaidOrders.reduce((s, o) => s + o.price * o.qty, 0);
     /* ⚠ 잠금해제된 주문의 배송비를 잃지 않는다 (2026-07-31 5차).
           doneFee 는 그 차수의 「머리 주문」에만 붙는다. 하필 머리 주문을 잠금해제하면
@@ -5234,7 +5319,7 @@ function App() {
     const orderCount = orders.filter(o => !o.canceled).length;
     const nicks = settleNickList.filter(n => closingOrders.some(o => o.nick === n));
     const sumOf = n => closingOrders.filter(o => o.nick === n).reduce((s, o) => s + o.price * o.qty, 0);
-    const qtyOf = n => closingOrders.filter(o => o.nick === n).reduce((s, o) => s + o.qty, 0);
+    const qtyOf = n => closingOrders.filter(o => o.nick === n && !o.coupon).reduce((s, o) => s + o.qty, 0); // 264 — 쿠폰은 «개수»가 아니다
     const paidList = nicks.filter(n => paidOf(n));
     const pickList = nicks.filter(n => cust(n).pickup);
     const freeList = nicks.filter(n => !cust(n).pickup && cust(n).freeShip);
@@ -5278,7 +5363,7 @@ function App() {
     const feeSum = paidShipFee; // ⭐ 15차 — 「배송비 수입」 = 입금된 것만
     const total = goods + feeSum;
     const paidTotal = paidGoods + paidShipFee;
-    const totalQty = acctOrders.reduce((s, o) => s + o.qty, 0); // ⭐ 14차 — 위와 같은 기준
+    const totalQty = acctOrders.reduce((s, o) => s + (o.coupon ? 0 : o.qty), 0); // ⭐ 14차 — 위와 같은 기준
     const canceledCnt = orders.filter(o => o.canceled).length;
     /* 택배사별 건수 — 운송장이 조회된 사람 기준 (미입력은 어느 쪽도 아니다)
        ⚠ 위탁 건도 택배사 집계에는 그대로 남긴다 (2026-07-30 사장님 결정).
@@ -5595,7 +5680,7 @@ function App() {
 
     [], ["[주문]", ""], ["주문자", nicks.length], ["주문 건수", orderCount],
     // ⭐ 16차 — 요약본과 «같은 한 벌»을 쓴다
-    ["총 수량", totalQty], ["객단가", nicks.length ? Math.round(goods / nicks.length) : 0], ["취소 건수", canceledCnt - refundOrders.length, "주문만 취소 (돈이 오가지 않음)"], [], ["[킵 보류]", "", "이번에 발송하지 않는 주문 — 위 매출에 포함되지 않음"], ["킵 인원", keepNicks.length], ["킵 건수", keepOrders.length], ["킵 상품금액", keepOrders.reduce((t, o) => t + o.price * o.qty, 0)], ["킵 입금액", keepNicks.reduce((t, nk) => t + (Number(cust(nk).keepPaid) || 0), 0), "받았지만 아직 매출이 아님 (배송비 포함)"], [], ["[환불]", ""], ["환불 건수", refundOrders.length, refundAllList.length ? `전체환불 ${refundAllList.length}명 · 부분환불 ${refundNickCount - refundAllList.length}명` : refundOrders.length ? `부분환불 ${refundNickCount}명` : ""], ["환불 상품금액", refundAmt], ["환불 배송비", refundAllList.length * shipFee, refundAllList.length ? `전체환불 ${refundAllList.length}명 × ${shipFee}원` : ""], ["환불 합계", refundAmt + refundAllList.length * shipFee, "실제로 돌려준 돈 · 위 매출에는 포함되어 있지 않음"], [], ["[수령 방식]", ""], ["택배", nicks.length - pickList.length - freeList.length], ["택배(무료배송)", freeList.length], ["픽업수령", pickList.length], [], ["[기타]", ""], ["판매된 상품 종류", new Set(closingOrders.map(o => `${o.name}\u241f${o.price}`)).size, "같은 상품도 가격이 다르면 별개로 셈"], ["현금영수증 신청", cashList.length], ["현금영수증 발행완료", cashIssuedCount]];
+    ["총 수량", totalQty], ["객단가", nicks.length ? Math.round(goods / nicks.length) : 0], ["취소 건수", canceledCnt - refundOrders.length, "주문만 취소 (돈이 오가지 않음)"], [], ["[킵 보류]", "", "이번에 발송하지 않는 주문 — 위 매출에 포함되지 않음"], ["킵 인원", keepNicks.length], ["킵 건수", keepOrders.length], ["킵 상품금액", keepOrders.reduce((t, o) => t + o.price * o.qty, 0)], ["킵 입금액", keepNicks.reduce((t, nk) => t + (Number(cust(nk).keepPaid) || 0), 0), "받았지만 아직 매출이 아님 (배송비 포함)"], [], ["[환불]", ""], ["환불 건수", refundOrders.length, refundAllList.length ? `전체환불 ${refundAllList.length}명 · 부분환불 ${refundNickCount - refundAllList.length}명` : refundOrders.length ? `부분환불 ${refundNickCount}명` : ""], ["환불 상품금액", refundAmt], ["환불 배송비", refundAllList.length * shipFee, refundAllList.length ? `전체환불 ${refundAllList.length}명 × ${shipFee}원` : ""], ["환불 합계", refundAmt + refundAllList.length * shipFee, "실제로 돌려준 돈 · 위 매출에는 포함되어 있지 않음"], [], ["[수령 방식]", ""], ["택배", nicks.length - pickList.length - freeList.length], ["택배(무료배송)", freeList.length], ["픽업수령", pickList.length], [], ["[기타]", ""], ["판매된 상품 종류", new Set(closingOrders.filter(o => !o.coupon).map(o => `${o.name}\u241f${o.price}`)).size, "같은 상품도 가격이 다르면 별개로 셈"], ["현금영수증 신청", cashList.length], ["현금영수증 발행완료", cashIssuedCount]];
     const ws1 = XLSX.utils.aoa_to_sheet(s1);
     ws1["!cols"] = [{
       wch: 20
@@ -5621,7 +5706,7 @@ function App() {
     const plist = closing.prodList;
     const s2 = [["순위", "상품명", "단가", "판매수량", "매출액", "매출비중", "구매자수", "입금수량", "미입금수량"]];
     plist.forEach((v, i) => {
-      s2.push([i + 1, v.name, v.price, v.qty, v.amt, goods ? Math.round(v.amt / goods * 10000) / 10000 : 0, v.buyers.size, v.paidQty, v.unpaidQty]);
+      s2.push([i + 1, v.name, v.price, v.coupon ? 0 : v.qty, v.amt, goods ? Math.round(v.amt / goods * 10000) / 10000 : 0, v.buyers.size, v.paidQty, v.unpaidQty]);
     });
     s2.push(["", "합계", "", totalQty, goods, 1, "", plist.reduce((s, x) => s + x.paidQty, 0), plist.reduce((s, x) => s + x.unpaidQty, 0)]);
     const ws2 = XLSX.utils.aoa_to_sheet(s2);
@@ -7777,11 +7862,11 @@ function App() {
       XLSX.utils.book_append_sheet(wb, wx, "상품 마진");
     } else {
       const prods = periodCalc.prods || [];
-      const missing = prods.filter(r => !hasCost(r.name, r.price));
+      const missing = prods.filter(r => !r.coupon && !hasCost(r.name, r.price)); // 264 — 쿠폰은 원가가 없다(경고 대상 아님)
       const marginSum = prods.reduce((a, r) => a + marginOf(r.name, r.price, r.qty), 0);
       const costSum = prods.reduce((a, r) => a + (r.price * r.qty - marginOf(r.name, r.price, r.qty)), 0);
       const amtSum = prods.reduce((a, r) => a + r.amt, 0);
-      const qtySum = prods.reduce((a, r) => a + r.qty, 0);
+      const qtySum = prods.reduce((a, r) => a + (r.coupon ? 0 : r.qty), 0);
       /* ⭐⭐ 안전장치 228 — 「대조 줄」 (2026-09-05 31차 «2부» · 📌 사장님 실사용 보고)
          🔴 무엇을 막는가 — 사장님이 8.1~8.31 을 뽑아 보시고 「금액이 다른데?」라고 물으셨다.
             31차 «1부»는 「킵 처리가 달라서」라고만 적었는데, 실제 차이 99,700원 중
@@ -7802,7 +7887,7 @@ function App() {
       prods.forEach(r => {
         const cc = costOf(r.name, r.price) || {};
         const m = marginOf(r.name, r.price, r.qty);
-        sx.push([r.name, r.price, r.qty, r.amt, Number(cc.cost) > 0 ? Number(cc.cost) : "", Number(cc.feeRate) > 0 ? Number(cc.feeRate) : "", r.price * r.qty - m, m, r.amt ? Math.round(m / r.amt * 100) + "%" : "", hasCost(r.name, r.price) ? "입력됨" : "미입력"]);
+        sx.push([r.name, r.price, r.coupon ? 0 : r.qty, r.amt, Number(cc.cost) > 0 ? Number(cc.cost) : "", Number(cc.feeRate) > 0 ? Number(cc.feeRate) : "", r.price * r.qty - m, m, r.amt ? Math.round(m / r.amt * 100) + "%" : "", r.coupon || hasCost(r.name, r.price) ? "입력됨" : "미입력"]);
       });
       sx.push([]);
       sx.push(["합계", "", qtySum, amtSum, "", "", costSum, marginSum, "", missing.length ? `⚠ 원가 미입력 ${missing.length}종 포함 — 마진이 실제보다 높습니다` : ""]);
@@ -9495,6 +9580,24 @@ function App() {
     }, 400);
     return () => clearTimeout(t);
   }, [regulars]);
+  /* 쿠폰 목록 — 이 PC 크롬(localStorage)에만 둔다. 서버·요약본에는 안 올라간다(📌 사장님 결정).
+     ⚠ 이미 적용된 쿠폰은 «주문 줄»로 남으므로, 목록에서 지워도 지난 주문은 안 바뀐다. */
+  useEffect(() => {
+    (async () => {
+      try {
+        const d = await loadJson("saja:coupons", null);
+        if (Array.isArray(d)) setCoupons(d.filter(c => c && c.id && c.name && (c.kind === "amt" || c.kind === "pct") && Number(c.value) > 0));
+      } catch (e) {/* 없으면 빈 목록 */}
+      couponLoaded.current = true;
+    })();
+  }, []);
+  useEffect(() => {
+    if (!couponLoaded.current) return;
+    const t = setTimeout(() => {
+      saveKey("saja:coupons", JSON.stringify(coupons), "할인쿠폰 목록");
+    }, 400);
+    return () => clearTimeout(t);
+  }, [coupons]);
 
   /* ---------- ⭐⭐ 안전장치 185 : 단골 배송지를 «계속» 서버에 올린다 (2026-08-17 18차) ----------
      실서버 자국에서 찾았다 — `regulars` 49행의 last_used 최근이 «2026-08-07» 인데 08-10 방송이 있었다.
@@ -10322,7 +10425,7 @@ function App() {
       lines: [],
       people: new Set()
     };
-    const lines = [...activeOrders, ...doneOrders].filter(o => nicks.has(o.nick));
+    const lines = [...activeOrders, ...doneOrders].filter(o => nicks.has(o.nick) && !o.coupon); // 264 — 쿠폰 줄은 출고 파일에 안 담는다
     return {
       nicks,
       lines,
@@ -10481,6 +10584,7 @@ function App() {
     // 3. 택배_출고_발주서
     const s3 = [["닉네임", "상품명", "수량", "금액", "수량x금액", "입금여부", "이름", "연락처", "주소", "배송 요청사항", "택배_상품명", "운송장번호"]];
     activeSorted.forEach(o => {
+      if (o.coupon) return; // 264 — 발주서는 «보낼 물건» 목록이다
       const c = cust(o.nick);
       s3.push([o.nick, o.name, o.qty, o.price, o.price * o.qty, c.paid ? "확인" : "미입금", c.name || o.nick, c.phone, c.addr, c.req, `${o.name}_${o.qty}개`, ""]);
     });
@@ -11320,7 +11424,7 @@ function App() {
     }
   }, "❗ 표시는 데이터가 어긋난 것입니다 — 그냥 두면 나중에 원인을 찾기 어렵습니다."))), acctOpen && (() => {
     const rows = closing.prodList;
-    const missing = rows.filter(r => !hasCost(r.name, r.price));
+    const missing = rows.filter(r => !r.coupon && !hasCost(r.name, r.price)); // 264
     const shown = acctOnlyMissing ? missing : rows;
     const marginSum = rows.reduce((t, r) => t + marginOf(r.name, r.price, r.qty), 0);
     const refundSum = closing.refundAmt + closing.refundAllList.length * shipFee;
@@ -11344,8 +11448,8 @@ function App() {
       rows.forEach(r => {
         const c = costOf(r.name, r.price) || {};
         const m = marginOf(r.name, r.price, r.qty);
-        const has = hasCost(r.name, r.price);
-        s2.push([r.name, r.price, r.qty, r.amt, Number(c.cost) > 0 ? Number(c.cost) : "", Number(c.feeRate) > 0 ? Number(c.feeRate) : "", r.price * r.qty - m, m, r.amt ? Math.round(m / r.amt * 100) + "%" : "", r.buyers.size, has ? "입력됨" : "미입력"]);
+        const has = r.coupon || hasCost(r.name, r.price);
+        s2.push([r.name, r.price, r.coupon ? 0 : r.qty, r.amt, Number(c.cost) > 0 ? Number(c.cost) : "", Number(c.feeRate) > 0 ? Number(c.feeRate) : "", r.price * r.qty - m, m, r.amt ? Math.round(m / r.amt * 100) + "%" : "", r.buyers.size, has ? "입력됨" : "미입력"]);
       });
       s2.push([]);
       s2.push(["합계", "", rows.reduce((t, r) => t + r.qty, 0), closing.goods, "", "", rows.reduce((t, r) => t + r.price * r.qty - marginOf(r.name, r.price, r.qty), 0), marginSum, "", "", missing.length ? `미입력 ${missing.length}종` : ""]);
@@ -11447,7 +11551,7 @@ function App() {
       const m = marginOf(r.name, r.price, r.qty);
       const rate = r.amt ? Math.round(m / r.amt * 1000) / 10 : 0;
       return /*#__PURE__*/React.createElement("div", {
-        className: "acctprow" + (hasCost(r.name, r.price) ? "" : " nocost"),
+        className: "acctprow" + (r.coupon || hasCost(r.name, r.price) ? "" : " nocost"),
         key: r.key
       }, /*#__PURE__*/React.createElement("div", {
         className: "pname"
@@ -11457,7 +11561,7 @@ function App() {
         className: "pnums"
       }, /*#__PURE__*/React.createElement("span", {
         className: "pqty"
-      }, r.qty, "개"), /*#__PURE__*/React.createElement("span", {
+      }, r.coupon ? "쿠폰" : `${r.qty}개`), /*#__PURE__*/React.createElement("span", {
         className: "pamt"
       }, won(r.amt))), /*#__PURE__*/React.createElement("div", {
         className: "pcostwrap"
@@ -12450,7 +12554,66 @@ function App() {
       setMPrice("");
       setMQty("1");
     }
-  }, "추가")))), /*#__PURE__*/React.createElement("div", {
+  }, "추가")), /*#__PURE__*/React.createElement("button", {
+    className: "btn manualbtn couponbtn",
+    style: {
+      marginTop: 6
+    },
+    disabled: !nick.trim(),
+    onClick: () => setCouponOpen(v => !v)
+  }, couponOpen ? "쿠폰 닫기" : "🎟 쿠폰 (할인)"), couponOpen && nick.trim() && /*#__PURE__*/React.createElement("div", {
+    className: "couponbox"
+  }, coupons.length === 0 && /*#__PURE__*/React.createElement("div", {
+    className: "hint"
+  }, "등록된 쿠폰이 없습니다 — 아래에서 만들어 두면 다음부터 한 번에 적용됩니다."), coupons.map(cp => {
+    const prev = couponDiscountOf(cp, byNick[nick.trim()] || []);
+    return /*#__PURE__*/React.createElement("div", {
+      className: "couponrow",
+      key: cp.id
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "couponname"
+    }, cp.name), /*#__PURE__*/React.createElement("span", {
+      className: "couponval"
+    }, cp.kind === "pct" ? `${cp.value}%` : `${won(cp.value)}원`), /*#__PURE__*/React.createElement("button", {
+      className: "btn primary sm couponapply",
+      onClick: () => applyCoupon(cp)
+    }, prev > 0 ? `적용 −${won(prev)}원` : "적용 (할인 없음)"), /*#__PURE__*/React.createElement("button", {
+      className: "btn ghost sm coupondel",
+      title: "쿠폰 목록에서 지웁니다 (이미 적용된 주문은 그대로)",
+      onClick: () => setCoupons(cs => cs.filter(x => x.id !== cp.id))
+    }, "×"));
+  }), /*#__PURE__*/React.createElement("div", {
+    className: "couponform"
+  }, /*#__PURE__*/React.createElement("button", {
+    className: "btn sm" + (cpKind === "amt" ? " primary" : ""),
+    onClick: () => setCpKind("amt")
+  }, "정액"), /*#__PURE__*/React.createElement("button", {
+    className: "btn sm" + (cpKind === "pct" ? " primary" : ""),
+    onClick: () => setCpKind("pct")
+  }, "정률"), /*#__PURE__*/React.createElement("input", {
+    className: "in grow",
+    placeholder: "쿠폰 이름 (예: 3종 할인)",
+    value: cpName,
+    onChange: e => setCpName(e.target.value),
+    onKeyDown: e => {
+      if (e.key === "Enter") addCouponDef();
+    }
+  }), /*#__PURE__*/React.createElement("input", {
+    className: "in price",
+    type: "number",
+    placeholder: cpKind === "pct" ? "할인율 (%)" : "할인액 (원)",
+    value: cpValue,
+    onChange: e => setCpValue(e.target.value),
+    onKeyDown: e => {
+      if (e.key === "Enter") addCouponDef();
+    }
+  }), /*#__PURE__*/React.createElement("button", {
+    className: "btn primary sm",
+    disabled: !cpName.trim() || !(parseInt(cpValue, 10) > 0),
+    onClick: addCouponDef
+  }, "쿠폰 등록")), /*#__PURE__*/React.createElement("div", {
+    className: "hint"
+  }, "정률은 상품 합계 기준 · 10원 단위 내림 · 눌렀을 때 금액으로 확정됩니다. 목록은 이 PC 크롬에만 저장됩니다.")))), /*#__PURE__*/React.createElement("div", {
     className: "card"
   }, /*#__PURE__*/React.createElement("div", {
     className: "cardtitle"
@@ -14254,7 +14417,7 @@ function OrderRow({
   const lock = done || klock || plock;
   return /*#__PURE__*/React.createElement("div", {
     "data-oid": o.id,
-    className: "orow" + (o.canceled ? " canceled" : "") + (done ? " donelock" : "") + (klock ? " keeplock" : "") + (plock ? " pastlock" : "") + (recent ? " recent" : "")
+    className: "orow" + (o.coupon ? " couponrowline" : "") + (o.canceled ? " canceled" : "") + (done ? " donelock" : "") + (klock ? " keeplock" : "") + (plock ? " pastlock" : "") + (recent ? " recent" : "")
   }, !hideNick && /*#__PURE__*/React.createElement("span", {
     className: "onick" + (onNickClick && !lock ? " clickable" : ""),
     onClick: onNickClick && !lock ? () => onNickClick(o.nick) : undefined
@@ -14277,13 +14440,13 @@ function OrderRow({
   }, /*#__PURE__*/React.createElement("button", {
     className: "qbtn",
     onClick: () => chgQty(o.id, -1),
-    disabled: o.canceled || lock
+    disabled: o.canceled || lock || !!o.coupon
   }, "−"), /*#__PURE__*/React.createElement("span", {
     className: "qty"
   }, o.qty), /*#__PURE__*/React.createElement("button", {
     className: "qbtn",
     onClick: () => chgQty(o.id, +1),
-    disabled: o.canceled || lock
+    disabled: o.canceled || lock || !!o.coupon
   }, "+")), /*#__PURE__*/React.createElement("span", {
     className: "oamt"
   }, won(o.price * o.qty), "원"), done ? unlockDone ? /*#__PURE__*/React.createElement("button", {
@@ -14857,6 +15020,12 @@ const CSS = `
 .padbtn:active .padname, .padbtn:active .padprice { color: #fff; }
 .manualbtn { width: 100%; border-style: dashed; color: #5b6470; }
 .manualbtn:disabled { opacity: .45; cursor: default; }
+.couponbox { margin-top: 8px; padding: 10px; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 10px; display: flex; flex-direction: column; gap: 6px; }
+.couponrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.couponname { font-weight: 800; flex: 1 1 120px; min-width: 0; }
+.couponval { color: #9a3412; font-weight: 700; }
+.couponform { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding-top: 6px; border-top: 1px dashed #fdba74; }
+.orow.couponrowline .oamt { color: #c2410c; font-weight: 800; }
 .manualform { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; padding: 10px; background: #f6f7f9; border-radius: 10px; }
 .in.mqty { width: 74px; text-align: right; font-variant-numeric: tabular-nums; }
 .padname { font-size: 13px; font-weight: 700; line-height: 1.2; }
