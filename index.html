@@ -1998,6 +1998,7 @@ function App() {
     window.clearTimeout(flashRecent._t);
     flashRecent._t = window.setTimeout(() => setRecentId(null), 1600);
   };
+  const MEMO_VISIBLE = false; // ⭐ 46차 — 자유 메모 버튼·창을 화면에서 숨긴다(데이터·서버·백업은 그대로)
   const [memoOpen, setMemoOpen] = useState(false);
   const [memoText, setMemoText] = useState("");
   const [memoSize, setMemoSize] = useState({
@@ -2076,6 +2077,67 @@ function App() {
   /* 복원해서는 «안 되는» 것 — 일시적 상태라 되살리면 편집이 막히거나 엉뚱한 잠금이 생긴다.
      백업 파일에는 담되 「복원 제외」로 표시해 둔다. */
   const NO_RESTORE = ["edit_locks", "usage"];
+  /* ⭐⭐ 안전장치 267 (2026-12-09 46차 · 📌 사장님 Supabase 설정 캡처 「Max rows = 1000」)
+     🔴 서버는 한 번에 1,000행까지만 돌려주고, 넘는 표는 «오류 없이» 앞 1,000행만 준다.
+        예전 백업은 표마다 `select("*")` 한 번이라 `audit_log`(실측 714행 · 월 30~300행 증가)가 1,000행에
+        닿는 날부터 «완료»로 보이는 «잘린 백업»이 된다. 안전장치 12(읽기 실패 ≠ 빈 데이터)와 같은 축이다.
+     ⭐ 표마다 «PK 순서»로 1,000행씩 range 로 끝까지 읽고, 서버가 말하는 총 행수(count)보다 적게 읽었으면
+        «중단»한다(반쪽 파일을 안 만든다). PK 순서가 없으면 쪽 사이에 행이 겹치거나 빠진다.
+     ⚠ 이 표 목록은 실서버 PK 다(2026-12-09 실측). 표를 늘리면 PK 도 함께 적는다. 검사: t_backuprows.js */
+  const BACKUP_PAGE = 1000;
+  const BACKUP_ORDER = {
+    broadcasts: ["date", "seq"],
+    summaries: ["date", "seq"],
+    keeps: ["nick"],
+    costs: ["key"],
+    cost_book: ["key"],
+    snapshots: ["id"],
+    audit_log: ["id"],
+    regulars: ["nick", "addr"],
+    product_lists: ["list_id"],
+    memos: ["account"],
+    app_accounts: ["account"],
+    app_settings: ["key"],
+    edit_locks: ["date", "seq", "account", "device_id"],
+    usage: ["date", "device_id", "label"]
+  };
+  const readAllRows = async (c, t) => {
+    const rows = [];
+    let total = null;
+    for (let guard = 0; guard < 2000; guard += 1) {
+      let q = c.from(t).select("*", {
+        count: "exact"
+      });
+      (BACKUP_ORDER[t] || []).forEach(k => {
+        q = q.order(k, {
+          ascending: true
+        });
+      });
+      const r = await q.range(rows.length, rows.length + BACKUP_PAGE - 1);
+      if (r.error || !Array.isArray(r.data)) return {
+        data: null,
+        error: r.error || {
+          message: "응답이 목록이 아닙니다"
+        }
+      };
+      rows.push(...r.data);
+      if (typeof r.count === "number") total = Math.max(total || 0, r.count);
+      if (!r.data.length) break; // 더 없다
+      if (total != null ? rows.length >= total : r.data.length < BACKUP_PAGE) break;
+    }
+    if (total != null && rows.length < total) {
+      return {
+        data: null,
+        error: {
+          message: `총 ${total}행인데 ${rows.length}행만 읽었습니다 (행수 불일치)`
+        }
+      };
+    }
+    return {
+      data: rows,
+      error: null
+    };
+  };
   const [backupBusy, setBackupBusy] = useState(false);
   const backupServer = async () => {
     if (!auth || !auth.isOwner) {
@@ -2093,7 +2155,7 @@ function App() {
       const data = {};
       const counts = {};
       for (const t of BACKUP_TABLES) {
-        const r = await c.from(t).select("*");
+        const r = await readAllRows(c, t); // ⭐ 267 — 1,000행씩 끝까지
         /* ⭐⭐ 실패를 «빈 배열»로 넘기지 않는다 (안전장치 12).
               error 만 봐서는 부족하다 — 권한(RLS)에 막히거나 표가 없어지면
               Supabase 는 «오류 없이» 아무것도 안 준다. 그것을 「원래 비어 있던 표」로
@@ -10859,11 +10921,11 @@ function App() {
       closeToast(t.id);
     },
     "aria-label": "닫기"
-  }, "✕")))), /*#__PURE__*/React.createElement("button", {
+  }, "✕")))), MEMO_VISIBLE && /*#__PURE__*/React.createElement("button", {
     className: "memo-fab",
     onClick: () => setMemoOpen(v => !v),
     title: "자유 메모"
-  }, memoOpen ? "✕" : "📝"), memoOpen && /*#__PURE__*/React.createElement("div", {
+  }, memoOpen ? "✕" : "📝"), MEMO_VISIBLE && memoOpen && /*#__PURE__*/React.createElement("div", {
     className: "memo-panel",
     style: {
       width: memoSize.w,
