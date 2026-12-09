@@ -820,7 +820,12 @@ const isBlankDay = p => !!p && !(p.orders || []).length && !(p.products || []).l
       안 올리면 옛 규칙으로 만든 요약이 서버에 그대로 남는다. 본문은 안 바뀌었으니
       src_hash 로는 절대 못 잡는다 — 「틀린 걸 알아도 어느 날짜가 틀렸는지」 못 찾게 된다.
    1 = 2026-07-28 최초 (킵 제외 · 차수 마감분 포함 · noFee 4종 · 환불 분리) */
-const CALC_VER = 7; /* ⭐⭐ 2026-08-25 23차 — **2차 출고는 배송비를 «두 번» 받는다** (미결 29 · 사장님 결정).
+const CALC_VER = 8; /* ⭐⭐ 2026-11-12 45차 (안전장치 265 · 📌 사장님) — **입금 판정이 «주문 단위»가 되었다.**
+                          전에는 «사람 단위»라, 1차 입금·출고 뒤 같은 손님의 2차 주문이 미입금이어도 2차 상품값·배송비가
+                          입금(`paid_goods`·`paid_ship_fee`·`paid_orders`)으로 잡혔다. 이제 입금된 차수만 센다.
+                          ⚠ 영향받는 날짜는 «출고 뒤 같은 손님이 미입금으로 재주문(또는 반대)한 날»뿐이다.
+                          ⚠ 그 날짜를 열어 다시 저장해야 요약본이 갱신된다. 그 전까지 「계산 규칙 7↔8」이 뜬다 — 의도한 표시다.
+                       ⭐⭐ 2026-08-25 23차 — **2차 출고는 배송비를 «두 번» 받는다** (미결 29 · 사장님 결정).
                           전에는 「배송비 내는 사람 수 × 단가」라 두 번 나가도 한 건만 잡혔다.
                           이제 `feeOfAll`(차수마다 쌓인 값)을 합한다. **금액이 실제로 달라진다.**
                           ⚠ 영향받는 날짜는 «2차 출고가 있던 날»뿐이다 — 실서버 실측 2026-07-27 「드리맘」 1건.
@@ -2798,6 +2803,24 @@ function App() {
         ⚠ PC(편집)는 «한 글자도» 안 바뀐다 — `vo` 가 거짓이면 옛 갈래 그대로다(`t_poll` 이 지킨다).
         ⚠ 3분 쉬기(통신량 가드)는 보기 전용에도 «그대로» 적용한다.
         ⚠⚠ 이 설명을 pollOnce «안»에 넣지 마라 — `t_poll` 이 함수 본문을 4,000자 안에서 떼어 읽는다(34차에 한 번 넘겼다). */
+  /* ⭐⭐ 안전장치 266b (2026-12-09 46차 · fable 점검 지적 ① 재현 확인)
+     🔴 폴링은 서버를 읽기 «전»에 화면 문자열(str)을 잡고, 읽은 «뒤» 그 «옛 str» 을 서버 동기 값과 견줬다.
+        기다리는 사이(서버가 느릴수록 길다)에 입력해도 str 은 안 변해 「내가 입력했다」가 영영 안 잡혔고,
+        서버 내용이 화면을 덮어 방금 담은 주문이 사라졌다(재현 t_pollrace.js).
+     ⭐ 「화면을 문자열로」 만드는 곳을 «한 곳»으로 모으고, 기다린 «뒤»에는 «지금» 화면(liveRef)으로 다시 만들어 견준다.
+        (저장 게이트가 보는 필드와 «같은» 목록 — 한쪽만 늘리면 어긋난다) */
+  const liveStrOf = l => JSON.stringify({
+    products: l.products,
+    orders: l.orders,
+    customers: l.customers,
+    shipFee: l.shipFee,
+    shipCost: l.shipCost,
+    bdate: l.bdate,
+    pickState: l.pickState,
+    settleHeader: l.settleHeader,
+    trackHeader: l.trackHeader,
+    shipData: l.shipData
+  });
   const viewDirty = (str, place) => srvSyncedRef.current !== str || srvPlaceRef.current !== place; // 245
   const VIEW_BACK_MSG = "📱 보기 전용 — 서버 내용으로 되돌렸습니다";
   const pollOnce = async () => {
@@ -2848,18 +2871,7 @@ function App() {
     }
     /* ⭐⭐ 안 올린 «내» 변경이 있으면 받지 않는다.
           저장 게이트(1093줄)와 «같은 값»을 본다 — 판정을 두 벌로 만들지 않는다. */
-    const str = JSON.stringify({
-      products: live.products,
-      orders: live.orders,
-      customers: live.customers,
-      shipFee: live.shipFee,
-      shipCost: live.shipCost,
-      bdate: live.bdate,
-      pickState: live.pickState,
-      settleHeader: live.settleHeader,
-      trackHeader: live.trackHeader,
-      shipData: live.shipData
-    });
+    const str = liveStrOf(live);
     const dirty = viewDirty(str, live.place);
     if (!vo && srvSyncedRef.current !== str) return;
     if (!vo && srvPlaceRef.current !== live.place) return;
@@ -2876,7 +2888,7 @@ function App() {
       bumpNet(0, 0, true); // ⭐ 바이트는 rpc 래퍼가 «이미» 셌다 — 여기서는 «따라가기 횟수»만 올린다
       if (srvPick) return; // 기다리는 사이에 카드가 떴다
       if (liveRef.current.bdate !== live.bdate) return; // 기다리는 사이에 날짜가 바뀌었다
-      if (!vo && srvSyncedRef.current !== str) return; // 기다리는 사이에 내가 입력했다
+      if (!vo && srvSyncedRef.current !== liveStrOf(liveRef.current)) return; // 기다리는 사이에 내가 입력했다 (266b)
       const notNewer = srvRevRef.current != null && Number(r.rev) <= Number(srvRevRef.current);
       if (notNewer && !(vo && dirty)) return; // 새것이 아니다
       const before = (liveRef.current.orders || []).length;
@@ -5306,7 +5318,7 @@ function App() {
           (2명 × 4,000 이라 적혀 있는데 실제는 12,000원 — 사장님이 보시면 계산이 안 맞는다).
        ⚠ 금액(`feeOfAll`)과 «같은 근거»를 센다 — 열린 차수 1건 + `doneFee` 가 붙은 마감 주문 수.
           따로 세면 금액과 설명이 조용히 어긋난다 (money-rules §1). */
-    const feeCountOf = n => (feeOf(n) > 0 ? 1 : 0) + doneOrders.filter(o => o.nick === n && (Number(o.doneFee) || 0) > 0).length;
+    /* 265 — 이 «건수» 함수는 `paidFeeCountOf`(아래)로 대체됐다. 입금된 차수만 센다. */
     const paidOf = n => cust(n).paid || doneOrders.some(o => o.nick === n && o.donePaid !== false);
     /* ⭐⭐ 「그날 주문이 몇 건이었나」 — 2026-08-14 16차 · 미결 16 해소 (사장님 결정 (가-2))
        ⚠ 전에는 `closingOrders.length`(= active + done) 였다. 그것은 킵을 «뺀» 값이라,
@@ -5324,7 +5336,18 @@ function App() {
     const pickList = nicks.filter(n => cust(n).pickup);
     const freeList = nicks.filter(n => !cust(n).pickup && cust(n).freeShip);
     const feeList = nicks.filter(n => feeOfAll(n) > 0); // 배송비를 실제로 내는 사람 (전체)
-    const paidFeeList = paidList.filter(n => feeOfAll(n) > 0); // 그중 «입금된» 사람
+    /* ⭐⭐ 안전장치 265 (2026-11-12 45차 · 📌 사장님) — 배송비·입금 상품매출의 입금 판정은 «주문 단위»다.
+       🔴 전에는 «사람 단위»(`paidOf` = 출고된 주문이 하나라도 입금이면 그 사람 전부 입금)였다.
+          1차 입금·출고 뒤 같은 손님의 2차 주문이 «미입금»이어도 2차 상품값과 배송비가 입금으로 잡혔다
+          (재현: 상품 매출 25,000 인데 입금 완료 73,000 · 배송비 8,000 — `m_paid2.js` · `t_paidmix`).
+          상품 매출(`goods`)은 원래 주문 단위(`paidOrderOf`)라 같은 결산 안에서 기준이 두 벌이었다.
+       📌 사장님: 「1차 출고하고 나서 2차 주문이 미입금이면 말 그대로 미발송인데 배송비나 매출은 1차 출고한 것만 잡혀야 한다」
+       ⭐ 판정을 새로 만들지 않는다 — 열린 차수는 `cust(n).paid`, 마감 차수는 `donePaid`(= `paidOrderOf` 와 같은 뜻)를 쓴다.
+       ⚠ 반대 방향도 같다: 1차가 «미입금으로 출고»(donePaid=false)였고 2차를 입금했으면 2차만 입금이다.
+       ⚠ `paidList`(사람 수 · 입금률)는 그대로 «사람 단위»다 — 「돈을 낸 사람이 몇 명인가」이지 금액이 아니다. */
+    const paidFeeOf = n => (cust(n).paid ? feeOf(n) : 0) + doneOrders.filter(o => o.nick === n && o.donePaid !== false).reduce((t, o) => t + (Number(o.doneFee) || 0), 0);
+    const paidFeeCountOf = n => (cust(n).paid && feeOf(n) > 0 ? 1 : 0) + doneOrders.filter(o => o.nick === n && o.donePaid !== false && (Number(o.doneFee) || 0) > 0).length;
+    const paidFeeList = nicks.filter(n => paidFeeOf(n) > 0); // 그중 «입금된 배송비가 있는» 사람
     /* ⭐⭐ 2026-08-13 15차 — 배송비 수입도 «입금 기준» (안전장치 174 · 미결 15)
           14차(안전장치 171)가 «상품 매출»만 입금 기준으로 옮기고 배송비는 그대로 뒀다.
           그래서 한 화면 안에 기준이 두 벌이었고, 배송 손익에 미입금자 배송비가 들어가
@@ -5334,7 +5357,7 @@ function App() {
           그래서 아래 unpaidFeeList·unpaidShipFee 는 «금액에 쓰이지 않는다».
           화면 문구에서 「미입금 N명 제외」를 알려주는 용도로만 남는다
           (조용히 빼지 않고 몇 명이 빠졌는지는 밝힌다). */
-    const unpaidFeeList = feeList.filter(n => !paidOf(n)); // 아직 입금 전 (문구 표시용)
+    const unpaidFeeList = feeList.filter(n => feeOfAll(n) - paidFeeOf(n) > 0); // 아직 입금 전 배송비가 있는 사람 (문구 표시용 · 265)
     // 환불 — 취소와 달리 실제로 돈이 나간 기록이라 따로 집계한다
     const refundOrders = orders.filter(o => o.refund);
     const refundAmt = refundOrders.reduce((t, o) => t + o.price * o.qty, 0);
@@ -5345,7 +5368,7 @@ function App() {
           같은 엑셀 안에서 합계가 안 맞는다 — 안전장치 50 의 취지가 깨진다.
        ⚠ 미입금분은 사라지지 않는다. 요약본 unpaid_goods 와 결산 「미입금」 줄에 그대로 남는다. */
     const goods = acctOrders.reduce((s, o) => s + o.price * o.qty, 0);
-    const paidGoods = paidList.reduce((s, n) => s + sumOf(n), 0);
+    const paidGoods = closingOrders.filter(o => paidOrderOf(o, cust(o.nick))).reduce((s, o) => s + o.price * o.qty, 0); // 265 — 주문 단위(`goods` 와 같은 뜻)
     /* 🔴🔴 2026-08-25 23차 (미결 29 · 사장님 결정) — **2차 출고는 배송비를 «두 번» 받는다.**
           > 「2차 출고는 배송비를 두번 받는거야. 1차 출고하고나서 다시 주문하는거이기 때문에
           >   추가 출고로 봐야돼」
@@ -5357,9 +5380,9 @@ function App() {
           이제 둘이 같은 값을 낸다 (안전장치 50).
        ⚠⚠ 「1차인데 박스가 여러 개(1-1차)」와 «다른 축»이다 — 박스는 배송비를 «안» 받는다 (190).
           박스는 `shipData` 줄만 늘리고 `doneFee` 를 안 만들므로 여기 영향이 없다. */
-    const paidShipFee = paidFeeList.reduce((t, n) => t + feeOfAll(n), 0);
-    const paidFeeCount = paidFeeList.reduce((t, n) => t + feeCountOf(n), 0); // ⭐ 설명 글용 «건수»
-    const unpaidShipFee = unpaidFeeList.reduce((t, n) => t + feeOfAll(n), 0); // ⭐ 15차 — 아직 안 받은 배송비
+    const paidShipFee = paidFeeList.reduce((t, n) => t + paidFeeOf(n), 0); // 265 — 입금된 차수의 배송비만
+    const paidFeeCount = paidFeeList.reduce((t, n) => t + paidFeeCountOf(n), 0); // ⭐ 설명 글용 «건수» (금액과 같은 근거)
+    const unpaidShipFee = unpaidFeeList.reduce((t, n) => t + feeOfAll(n) - paidFeeOf(n), 0); // ⭐ 15차 — 아직 안 받은 배송비
     const feeSum = paidShipFee; // ⭐ 15차 — 「배송비 수입」 = 입금된 것만
     const total = goods + feeSum;
     const paidTotal = paidGoods + paidShipFee;
@@ -5579,7 +5602,8 @@ function App() {
       trkMissing: closing.trkMissing,
       unknown: closing.shipCostUnknown
     },
-    paidOrders: closing.closingOrders.filter(o => closing.paidOf(o.nick)).length,
+    paidOrders: closing.closingOrders.filter(o => paidOrderOf(o, cust(o.nick))).length,
+    // 265 — 주문 단위
     paidCusts: closing.paidList.length,
     totalOrders: closing.orderCount,
     // ⭐ 16차 미결 16 — 취소만 뺀다 (킵 포함)
@@ -12934,6 +12958,27 @@ function App() {
                 기입금이 «그대로 남았다» — 「입금을 풀어도 완전히 기입금으로 돼버린다」.
              ⭐ 되돌릴 «금액이 남아 있으면» 킵 여부와 무관하게 되돌린다.
                 (킵을 껐다고 이미 기록한 돈이 사라져야 할 이유가 없다) */
+          /* ⭐⭐ 안전장치 266 (2026-12-09 46차 · 📌 사장님 실사용 보고)
+             🔴 「킵 불러오기」 버튼으로 불러온 «입금+킵» 손님은 입금 칩이 «이미 켜진 채» 온다.
+                거기에 상품을 더 담고 추가분만 받아 입금 칩을 누르면 «끄기»로 읽혀
+                첫날 받은 돈(keepPaid 40,400)·표식·배송비 기입금이 «통째로» 지워졌다
+                (재현 m_keep46.js pay). 추가분만 기록할 길이 없었다.
+             ⭐ 입금 ✓ · 킵 ✓ · 받은 돈 > 0 · 표식 있는 줄 · 추가분(keepDelta) > 0 이면 «끄지 않고» 묻는다.
+                같은 확인 카드(263) · 같은 keepDelta(213) — 판정을 새로 만들지 않는다.
+             ⚠ 추가분이 없거나 표식 없는 옛 킵은 예전처럼 «바로 꺼진다»(아래 갈래). 검사: t_keepload.js */
+        } else if (!on && c.keep && (Number(c.keepPaid) || 0) > 0 && list.some(o => o.keepPaidRef) && keepDelta(c, list, sum, n) > 0) {
+          const add = keepDelta(c, list, sum, n);
+          const goodsAdd = list.filter(o => !o.keepPaidRef).reduce((a, o) => a + (Number(o.price) || 0) * (Number(o.qty) || 0), 0);
+          setKeepAsk({
+            nick: n,
+            date: bdate,
+            goods: goodsAdd,
+            fee: add - goodsAdd,
+            got: add,
+            extra: true,
+            had: Number(c.keepPaid) || 0,
+            hold: true
+          });
         } else if (!on && (c.keep || (Number(c.keepPaid) || 0) > 0)) {
           /* 입금을 취소하면 이번에 기록한 금액도 되돌린다.
              ⚠ 「켤 때 더한 금액」을 기록해 두고 그것을 뺀다 (5-32).
@@ -13032,7 +13077,7 @@ function App() {
         pickup: !c.pickup,
         freeShip: c.pickup ? c.freeShip : false
       })
-    }, "픽업"))), keepAsk && keepAsk.nick === n && keepAsk.date === bdate && c.paid && !c.keep && /*#__PURE__*/React.createElement("div", {
+    }, "픽업"))), keepAsk && keepAsk.nick === n && keepAsk.date === bdate && c.paid && (keepAsk.hold ? c.keep : !c.keep) && /*#__PURE__*/React.createElement("div", {
       className: "refundpanel keeppaidpanel"
     }, keepAsk.extra ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
       className: "rptitle"
@@ -13075,7 +13120,7 @@ function App() {
     }, "아직 안 받았습니다 — 입금 표시를 끕니다"), /*#__PURE__*/React.createElement("button", {
       className: "btn ghost",
       onClick: () => setKeepAsk(null)
-    }, "취소 — 킵을 켜지 않습니다"))), list.length === 0 && /*#__PURE__*/React.createElement("div", {
+    }, keepAsk.hold ? "취소 — 그대로 둡니다" : "취소 — 킵을 켜지 않습니다"))), list.length === 0 && /*#__PURE__*/React.createElement("div", {
       className: "empty small"
     }, rs ? "환불 처리됨 — 상품 금액과 배송비가 매출에서 빠졌습니다" : doneOrders.some(o => o.nick === n) ? "이미 다 보낸 손님입니다 — 새 주문이 들어오면 여기에 다시 잡힙니다" : "유효 주문 없음 (전체 취소됨)"), list.length > 0 && openMsg[n] && /*#__PURE__*/React.createElement("pre", {
       className: "msg"
