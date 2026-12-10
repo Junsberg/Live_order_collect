@@ -1949,6 +1949,14 @@ function App() {
     };
   }, []);
   const [manualOpen, setManualOpen] = useState(false);
+  /* ⭐⭐ 안전장치 270 — 주문 탭 「상품 선택」 정리 (2026-12-10 · 📌 사장님 요청)
+     「상품 수가 많아지니 주문 탭 상품 선택 보기가 불편하다 — 옵션 상품도 품절 상품도 껴 있다」
+     ① 「전체」는 옵션 상품 구역(위) → 단일 상품 구역 ② 품절은 맨 아래 «접힌» 구역 ③ 이름 검색
+     ⚠ 상품 탭의 `prodView`·`prodSort`(269)와 «따로»다(📌 사장님 결정) — 상품 탭 정리가 방송 화면을 안 바꾼다.
+     ⚠ 순서는 저장된 순서 그대로다. 보기는 칩·검색을 «직접 누를 때만» 바뀐다(21차 — 버튼 자리가 바뀌어 다른 상품이 담긴 사고). */
+  const [padView, setPadView] = useState("all"); // all | single | option
+  const [padQ, setPadQ] = useState(""); // 이름 검색
+  const [padSoldOpen, setPadSoldOpen] = useState(false); // 품절 구역 펼침
   const [mName, setMName] = useState("");
   const [mPrice, setMPrice] = useState("");
   const [mQty, setMQty] = useState("1");
@@ -3851,6 +3859,100 @@ function App() {
       nSing: sing.length
     };
   }, [products, stockOrders, sortMode, prodView, prodSort, prodFold]);
+  /* ⭐⭐ 안전장치 270 — 주문 탭 상품 버튼을 «구역»으로 나눈다(옵션 → 단일 → 품절). 순서는 저장된 순서 그대로. */
+  const padShow = useMemo(() => {
+    const isOpt = p => !!(p.options && p.options.length);
+    const soldByKey = new Map(),
+      soldByName = new Map();
+    stockOrders.forEach(o => {
+      const k = o.name + "\u0001" + o.price;
+      soldByKey.set(k, (soldByKey.get(k) || 0) + o.qty);
+      soldByName.set(o.name, (soldByName.get(o.name) || 0) + o.qty);
+    });
+    const soldOutOf = p => {
+      if (isOpt(p)) {
+        // 모든 조합이 «재고 있음 표시 + 0개 남음» 일 때만 품절
+        const cs = expandProduct(p);
+        return cs.length > 0 && cs.every(c => p.stocks && p.stocks[c.key] != null && p.stocks[c.key] - (soldByName.get(c.name) || 0) <= 0);
+      }
+      return p.stock != null && p.stock - (soldByKey.get(p.name + "\u0001" + p.price) || 0) <= 0;
+    };
+    const q = padQ.trim().toLowerCase();
+    const live = [],
+      sold = [];
+    products.forEach(p => {
+      if (q && !String(p.name || "").toLowerCase().includes(q)) return;
+      (soldOutOf(p) ? sold : live).push(p);
+    });
+    const kindOk = p => padView === "all" || (padView === "option" ? isOpt(p) : !isOpt(p));
+    const lo = live.filter(p => isOpt(p) && kindOk(p));
+    const ls = live.filter(p => !isOpt(p) && kindOk(p));
+    const so = sold.filter(kindOk);
+    const both = padView === "all" && lo.length > 0 && ls.length > 0;
+    const sections = [];
+    if (lo.length) sections.push({
+      sec: "option",
+      head: both,
+      items: lo
+    });
+    if (ls.length) sections.push({
+      sec: "single",
+      head: both,
+      items: ls
+    });
+    if (so.length) sections.push({
+      sec: "sold",
+      head: true,
+      items: so
+    });
+    return {
+      sections,
+      nAll: products.length,
+      nOpt: products.filter(isOpt).length,
+      nSing: products.filter(p => !isOpt(p)).length,
+      q
+    };
+  }, [products, stockOrders, padView, padQ]);
+  const padBtn = p => {
+    if (p.options && p.options.length) {
+      return /*#__PURE__*/React.createElement("button", {
+        key: p.id,
+        className: "padbtn optbtn",
+        onClick: () => {
+          if (!nick.trim()) {
+            nickRef.current && nickRef.current.focus();
+            return;
+          }
+          setPick({
+            productId: p.id,
+            chosen: []
+          });
+        }
+      }, /*#__PURE__*/React.createElement("span", {
+        className: "padname"
+      }, p.name), /*#__PURE__*/React.createElement("span", {
+        className: "padprice"
+      }, "옵션 선택 ▸"));
+    }
+    const sold = stockOrders.filter(o => o.name === p.name && o.price === p.price).reduce((s, o) => s + o.qty, 0);
+    const left = p.stock == null ? null : p.stock - sold;
+    const soldOut = left != null && left <= 0;
+    return /*#__PURE__*/React.createElement("button", {
+      key: p.id,
+      className: "padbtn" + (soldOut ? " soldout" : ""),
+      onClick: () => {
+        if (soldOut) {
+          showToast(`${p.name} //재고 소진으로 품절 (추가 불가)`);
+          return;
+        }
+        tapProduct(p);
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      className: "padname"
+    }, p.name), /*#__PURE__*/React.createElement("span", {
+      className: "padprice"
+    }, won(p.price), "원", p.stock != null && (soldOut ? " · 품절" : ` · 남은 ${left}`)));
+  };
   const saveProdSort = () => {
     if (!prodSortArm) {
       setProdSortArm(true);
@@ -12682,46 +12784,36 @@ function App() {
       } : null)
     }, pick.chosen.length ? "← 뒤로" : "취소"));
   })() : /*#__PURE__*/React.createElement("div", {
-    className: "pad" + (nick.trim() ? "" : " dim")
-  }, products.map(p => {
-    if (p.options && p.options.length) {
-      return /*#__PURE__*/React.createElement("button", {
-        key: p.id,
-        className: "padbtn optbtn",
-        onClick: () => {
-          if (!nick.trim()) {
-            nickRef.current && nickRef.current.focus();
-            return;
-          }
-          setPick({
-            productId: p.id,
-            chosen: []
-          });
-        }
-      }, /*#__PURE__*/React.createElement("span", {
-        className: "padname"
-      }, p.name), /*#__PURE__*/React.createElement("span", {
-        className: "padprice"
-      }, "옵션 선택 ▸"));
-    }
-    const sold = stockOrders.filter(o => o.name === p.name && o.price === p.price).reduce((s, o) => s + o.qty, 0);
-    const left = p.stock == null ? null : p.stock - sold;
-    const soldOut = left != null && left <= 0;
-    return /*#__PURE__*/React.createElement("button", {
-      key: p.id,
-      className: "padbtn" + (soldOut ? " soldout" : ""),
-      onClick: () => {
-        if (soldOut) {
-          showToast(`${p.name} //재고 소진으로 품절 (추가 불가)`);
-          return;
-        }
-        tapProduct(p);
-      }
-    }, /*#__PURE__*/React.createElement("span", {
-      className: "padname"
-    }, p.name), /*#__PURE__*/React.createElement("span", {
-      className: "padprice"
-    }, won(p.price), "원", p.stock != null && (soldOut ? " · 품절" : ` · 남은 ${left}`)));
+    className: "padwrap"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "padbar"
+  }, [["all", "전체", padShow.nAll], ["single", "단일", padShow.nSing], ["option", "옵션", padShow.nOpt]].map(([k, lb, n]) => /*#__PURE__*/React.createElement("button", {
+    key: k,
+    "data-k": k,
+    className: "chip padchip" + (padView === k ? " on" : ""),
+    onClick: () => setPadView(k)
+  }, lb, " ", n)), /*#__PURE__*/React.createElement("input", {
+    className: "in padsearch",
+    placeholder: "🔍 상품 찾기",
+    value: padQ,
+    onChange: e => setPadQ(e.target.value)
+  }), padQ && /*#__PURE__*/React.createElement("button", {
+    className: "btn ghost sm padclear",
+    onClick: () => setPadQ("")
+  }, "✕")), padShow.sections.length === 0 && padShow.q && /*#__PURE__*/React.createElement("div", {
+    className: "empty"
+  }, "「", padShow.q, "」에 맞는 상품이 없습니다"), padShow.sections.map(sec => {
+    const folded = sec.sec === "sold" && !padSoldOpen && !padShow.q; // 검색 중에는 품절도 펼친다
+    return /*#__PURE__*/React.createElement("div", {
+      className: "padsec",
+      key: sec.sec
+    }, sec.head && /*#__PURE__*/React.createElement("div", {
+      className: "padhead" + (sec.sec === "sold" ? " sold" : ""),
+      "data-sec": sec.sec,
+      onClick: sec.sec === "sold" ? () => setPadSoldOpen(v => !v) : undefined
+    }, sec.sec === "sold" ? folded ? "▶ " : "▼ " : "", sec.sec === "option" ? "옵션 상품" : sec.sec === "single" ? "단일 상품" : "품절", " (", sec.items.length, ")"), !folded && /*#__PURE__*/React.createElement("div", {
+      className: "pad" + (nick.trim() ? "" : " dim")
+    }, sec.items.map(p => padBtn(p))));
   })), /*#__PURE__*/React.createElement("div", {
     className: nick.trim() ? "" : "dim",
     style: {
@@ -14838,6 +14930,11 @@ const CSS = `
 .pvrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 6px; }
 .pvlabel { font-size: 12px; font-weight: 700; color: #8a919c; margin-right: 2px; }
 .pvrow .hint { margin: 0; }
+/* ⭐⭐ 안전장치 270 — 주문 탭 상품 선택 구역·칩·검색 */
+.padbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
+.padbar .padsearch { flex: 1 1 140px; min-width: 120px; max-width: 260px; }
+.padhead { margin: 10px 0 4px; padding: 5px 10px; font-size: 12px; font-weight: 800; color: #16191f; background: #eef1f5; border-radius: 8px; user-select: none; }
+.padhead.sold { color: #d81f26; background: #fff2f3; cursor: pointer; }
 .pvhead { margin: 12px 0 4px; padding: 6px 10px; font-size: 13px; font-weight: 800; color: #16191f;
           background: #eef1f5; border-radius: 8px; cursor: pointer; user-select: none; }
 /* 안전장치 241 — 「⬆ 맨 위로」. 편집 모드에서만 나온다. */
