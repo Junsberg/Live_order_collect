@@ -1836,6 +1836,16 @@ function App() {
      📌 사장님 결정 「가」(2026-09-08) — 편집 중에도 **이름·가격 입력칸은 «그대로»** 쓴다.
         「자주 잠기면 불편해」. 🔴 **입력칸을 잠그자고 다시 제안하지 마라.** */
   const [sortMode, setSortMode] = useState(false);
+  /* ⭐⭐ 안전장치 269 — 상품 탭 «구분 보기 + 정렬» (2026-12-10 · 📌 사장님 요청)
+     「상품 리스트 정리가 너무 힘들다. 옵션 상품은 옵션에, 단일 상품은 단일 상품에 들어가고 정렬도 쉽게」
+     ⚠ 정렬·구분은 «보기만» 바꾼다 — 저장된 순서(주문 탭 버튼·보관함·엑셀)는 「이 정렬을 순서로 저장」을
+        «한 번 더 탭»해야만 바뀐다. 🔴 `products` 를 직접 `.sort()` 하지 마라(복사본으로 한다).
+     ⚠ 「✏ 순서 편집」(237)을 켜면 구분·정렬을 «무시하고» 저장된 순서 그대로 한 줄로 보인다
+        (보이는 순서와 저장되는 순서가 어긋나면 끌어 옮기는 위치가 틀어진다). */
+  const [prodView, setProdView] = useState("all"); // all | single | option
+  const [prodSort, setProdSort] = useState("order"); // order | name | priceAsc | priceDesc | stock
+  const [prodFold, setProdFold] = useState({}); // { option: true, single: true } — 접은 구역
+  const [prodSortArm, setProdSortArm] = useState(false); // 「한 번 더 탭」
   /* ⚠⚠ 34차 계측 결과 — «움직임 임계값»은 «넣었다가 뺐다».
      `m_thr34.js` 실측: 3·8·20·32·40px 로는 순서가 «전혀» 안 바뀌고, 행 높이(53px)를 넘겨야 바뀐다.
      즉 **행 높이 자체가 이미 임계값**이라 6px 임계값은 «아무것도 안 막았다»(역검증이 안 잡혀 드러났다).
@@ -3787,6 +3797,71 @@ function App() {
         이미 보낸 차수(출고완료)도 실제로 판 것이므로 재고에서 빠져야 한다.
         빼먹으면 오전에 판 만큼 재고가 안 줄어 「아직 남았다」고 착각하고 초과 판매한다. */
   const stockOrders = useMemo(() => [...activeOrders, ...doneOrders], [activeOrders, doneOrders]);
+  /* ⭐⭐ 안전장치 269 — 상품 탭에 «보이는» 줄 목록. 원본 `products` 는 건드리지 않는다(복사본 정렬). */
+  const prodShow = useMemo(() => {
+    const isOpt = p => !!(p.options && p.options.length);
+    const opts = products.filter(isOpt);
+    const sing = products.filter(p => !isOpt(p));
+    if (sortMode) return {
+      items: products.map(p => ({
+        p
+      })),
+      ordered: products,
+      nOpt: opts.length,
+      nSing: sing.length
+    };
+    const soldMap = new Map();
+    stockOrders.forEach(o => {
+      const k = o.name + "\u0001" + o.price;
+      soldMap.set(k, (soldMap.get(k) || 0) + o.qty);
+    });
+    const priceOf = p => isOpt(p) ? Math.min(...expandProduct(p).map(c => c.price || 0)) : p.price || 0;
+    const leftOf = p => isOpt(p) || p.stock == null ? Infinity : p.stock - (soldMap.get(p.name + "\u0001" + p.price) || 0);
+    const cmps = {
+      name: (a, b) => String(a.name || "").localeCompare(String(b.name || ""), "ko"),
+      priceAsc: (a, b) => priceOf(a) - priceOf(b),
+      priceDesc: (a, b) => priceOf(b) - priceOf(a),
+      stock: (a, b) => {
+        const x = leftOf(a),
+          y = leftOf(b);
+        return x === y ? 0 : x < y ? -1 : 1;
+      } // 무제한(Infinity)은 맨 뒤 · 옵션은 저장 순서 유지
+    };
+    const srt = arr => cmps[prodSort] ? arr.slice().sort(cmps[prodSort]) : arr;
+    const so = srt(opts),
+      ss = srt(sing);
+    const both = so.length > 0 && ss.length > 0;
+    const items = [];
+    const put = (sec, arr) => {
+      if (both && prodView === "all") items.push({
+        head: sec,
+        n: arr.length,
+        folded: !!prodFold[sec]
+      });
+      if (!(both && prodView === "all" && prodFold[sec])) arr.forEach(p => items.push({
+        p
+      }));
+    };
+    if (prodView !== "single") put("option", so);
+    if (prodView !== "option") put("single", ss);
+    return {
+      items,
+      ordered: [...so, ...ss],
+      nOpt: opts.length,
+      nSing: sing.length
+    };
+  }, [products, stockOrders, sortMode, prodView, prodSort, prodFold]);
+  const saveProdSort = () => {
+    if (!prodSortArm) {
+      setProdSortArm(true);
+      setTimeout(() => setProdSortArm(false), 3000);
+      return;
+    }
+    const rank = new Map(prodShow.ordered.map((p, i) => [p.id, i]));
+    setProducts(ps => ps.slice().sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : 1e9) - (rank.has(b.id) ? rank.get(b.id) : 1e9)));
+    setProdSort("order");
+    setProdSortArm(false);
+  };
   /* ⭐⭐ 안전장치 217 (2026-09-03 28차 · 미결 53 · 📌 **사장님 실사용 보고**)
      🔴 「상품에 재고 설정하고 상품 버튼으로 재고량만큼 클릭하면 0이 되면 품절로 뜨는데,
         **주문목록에 상품 옆 수량에서는 제한이 안 걸리고 계속 올라간다**」.
@@ -12226,14 +12301,54 @@ function App() {
     className: "hint"
   }, "「냉감패드」 하나로 등록되고, 주문 탭에서 상품을 누르면 옵션(색상 → 사이즈)을 단계별로 골라 추가돼요. 가격 = 각 값 금액의 ", /*#__PURE__*/React.createElement("b", null, "합"), "(같으면 비워서 0원). ", /*#__PURE__*/React.createElement("b", null, "재고"), "는 조합마다 따로 입력(비우면 무제한). ", /*#__PURE__*/React.createElement("b", null, "수정하면 이미 담긴 주문의 상품명·가격도 같은 조합끼리 자동 정정"), "돼요(삭제한 조합의 기존 주문은 그대로 보존).")), products.length === 0 && /*#__PURE__*/React.createElement("div", {
     className: "empty"
-  }, "아직 상품이 없습니다. 오늘 팔 상품을 등록하세요."), products.length > 1 && /*#__PURE__*/React.createElement("div", {
+  }, "아직 상품이 없습니다. 오늘 팔 상품을 등록하세요."), products.length > 1 && !sortMode && /*#__PURE__*/React.createElement("div", {
+    className: "pvbar"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "pvrow"
+  }, [["all", "전체", products.length], ["single", "단일", prodShow.nSing], ["option", "옵션", prodShow.nOpt]].map(([k, lb, n]) => /*#__PURE__*/React.createElement("button", {
+    key: k,
+    "data-k": k,
+    className: "chip pvchip" + (prodView === k ? " on" : ""),
+    onClick: () => setProdView(k)
+  }, lb, " ", n))), /*#__PURE__*/React.createElement("div", {
+    className: "pvrow"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "pvlabel"
+  }, "정렬"), [["order", "직접순서"], ["name", "이름순"], ["priceAsc", "낮은가격"], ["priceDesc", "높은가격"], ["stock", "재고적은"]].map(([k, lb]) => /*#__PURE__*/React.createElement("button", {
+    key: k,
+    "data-k": k,
+    className: "chip pschip" + (prodSort === k ? " on" : ""),
+    onClick: () => {
+      setProdSort(k);
+      setProdSortArm(false);
+    }
+  }, lb))), prodSort !== "order" && /*#__PURE__*/React.createElement("div", {
+    className: "pvrow"
+  }, /*#__PURE__*/React.createElement("button", {
+    className: "btn " + (prodSortArm ? "danger" : "ghost"),
+    onClick: saveProdSort
+  }, prodSortArm ? "한 번 더 탭 (이 순서로 저장)" : "이 정렬을 순서로 저장"), /*#__PURE__*/React.createElement("span", {
+    className: "hint"
+  }, "지금은 «보기만» 바꾼 거예요. 저장하면 주문 탭 상품 순서도 이렇게 바뀝니다."))), products.length > 1 && /*#__PURE__*/React.createElement("div", {
     className: "sortbar"
   }, /*#__PURE__*/React.createElement("button", {
     className: "btn " + (sortMode ? "primary" : "ghost"),
     onClick: () => setSortMode(v => !v)
   }, sortMode ? "✅ 순서 편집 끝내기" : "✏ 순서 편집"), /*#__PURE__*/React.createElement("span", {
     className: "hint"
-  }, sortMode ? "≡ 를 잡고 끌어 순서를 바꾸세요. 이름·금액은 그대로 고치실 수 있어요." : "순서를 바꾸시려면 눌러 주세요. 평소에는 ≡ 를 눌러도 안 움직입니다.")), products.map(p => {
+  }, sortMode ? "≡ 를 잡고 끌어 순서를 바꾸세요. 이름·금액은 그대로 고치실 수 있어요." : "순서를 바꾸시려면 눌러 주세요. 평소에는 ≡ 를 눌러도 안 움직입니다.")), prodShow.items.map(it => {
+    if (it.head) {
+      return /*#__PURE__*/React.createElement("div", {
+        className: "pvhead",
+        key: "h-" + it.head,
+        "data-sec": it.head,
+        onClick: () => setProdFold(f => ({
+          ...f,
+          [it.head]: !f[it.head]
+        }))
+      }, it.folded ? "▶" : "▼", " ", it.head === "option" ? "옵션 상품" : "단일 상품", " (", it.n, ")");
+    }
+    const p = it.p;
     if (p.options && p.options.length) {
       const combos = expandProduct(p);
       const stocked = combos.filter(c => p.stocks && p.stocks[c.key] != null);
@@ -14718,6 +14833,13 @@ const CSS = `
 .sortbar { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; flex-wrap: wrap; }
 .sortbar .hint { margin: 0; }
 .draghandle.off { opacity: .3; cursor: default; }
+/* ⭐⭐ 안전장치 269 — 상품 탭 구분·정렬 칩 */
+.pvbar { margin: 10px 0 6px; }
+.pvrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 6px; }
+.pvlabel { font-size: 12px; font-weight: 700; color: #8a919c; margin-right: 2px; }
+.pvrow .hint { margin: 0; }
+.pvhead { margin: 12px 0 4px; padding: 6px 10px; font-size: 13px; font-weight: 800; color: #16191f;
+          background: #eef1f5; border-radius: 8px; cursor: pointer; user-select: none; }
 /* 안전장치 241 — 「⬆ 맨 위로」. 편집 모드에서만 나온다. */
 .topbtn { padding: 2px 7px; min-width: 0; line-height: 1.2; }
 
