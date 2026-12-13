@@ -1957,6 +1957,13 @@ function App() {
   const [padView, setPadView] = useState("all"); // all | single | option
   const [padQ, setPadQ] = useState(""); // 이름 검색
   const [padSoldOpen, setPadSoldOpen] = useState(false); // 품절 구역 펼침
+  /* ⭐⭐ 안전장치 272 (2026-12-13 · Fable 점검 ①) — 품절 구역으로 «옮기는 시점»을 고정한다.
+     🔴 270 은 재고가 0이 되는 «그 순간» 그 버튼을 아래 구역으로 옮겼다. 같은 자리를 연달아 탭하다 재고가 끝나면
+        뒤 버튼이 그 자리로 «당겨져» 다른 상품이 담겼다(재현: AAA ×3 탭 → AAA×2 + BBB 50,000원 · `t_padview`).
+        270 주석은 「직접 누를 때만 바뀐다」고 적었지만 품절 이동은 자동이었다 — **내가 틀렸다**.
+     ⭐ 지금 품절인 것의 «목록(스냅)»을 닉네임 입력 · 탭 이동 · 칩 · 검색 · 상품 변경 때만 새로 뜬다.
+        그 사이 새로 품절이 된 버튼은 «제자리에 빨간 품절»로 남는다(270 이전과 같다). */
+  const [padSnap, setPadSnap] = useState(null); // null = 아직 안 떴다(지금 값 사용)
   const [mName, setMName] = useState("");
   const [mPrice, setMPrice] = useState("");
   const [mQty, setMQty] = useState("1");
@@ -3878,11 +3885,14 @@ function App() {
       return p.stock != null && p.stock - (soldByKey.get(p.name + "\u0001" + p.price) || 0) <= 0;
     };
     const q = padQ.trim().toLowerCase();
+    const soldNowIds = products.filter(soldOutOf).map(p => p.id);
     const live = [],
       sold = [];
     products.forEach(p => {
       if (q && !String(p.name || "").toLowerCase().includes(q)) return;
-      (soldOutOf(p) ? sold : live).push(p);
+      /* ⭐ 272 — 구역 나눔은 «떠 둔 스냅» 기준이다(없으면 지금 값). 지금 막 품절이 된 버튼은 제자리에 둔다. */
+      const isSold = padSnap ? padSnap.has(p.id) : soldNowIds.includes(p.id);
+      (isSold ? sold : live).push(p);
     });
     const kindOk = p => padView === "all" || (padView === "option" ? isOpt(p) : !isOpt(p));
     const lo = live.filter(p => isOpt(p) && kindOk(p));
@@ -3907,12 +3917,17 @@ function App() {
     });
     return {
       sections,
+      soldNowIds,
       nAll: products.length,
       nOpt: products.filter(isOpt).length,
       nSing: products.filter(p => !isOpt(p)).length,
       q
     };
-  }, [products, stockOrders, padView, padQ]);
+  }, [products, stockOrders, padView, padQ, padSnap]);
+  /* ⭐ 272 — 스냅을 새로 뜨는 때: 닉네임 · 탭 · 칩 · 검색 · 상품 목록이 바뀔 때(재고를 고친 뒤 돌아온 경우 포함). 주문을 담는 것만으로는 안 뜬다. */
+  useEffect(() => {
+    setPadSnap(new Set(padShow.soldNowIds));
+  }, [nick.trim(), tab, padView, padQ, products]);
   const padBtn = p => {
     if (p.options && p.options.length) {
       return /*#__PURE__*/React.createElement("button", {
@@ -3959,6 +3974,9 @@ function App() {
       setTimeout(() => setProdSortArm(false), 3000);
       return;
     }
+    /* ⭐ 안전장치 273 (Fable 점검 ⑧) — 손으로 맞춘 상품 순서를 덮기 «직전»에 되돌리기 기록을 남긴다.
+          ⚠ 문구를 바꾸지 마라 — `t_prodview` 가 이 이름으로 본다. */
+    takeSnap("상품 순서 저장 직전");
     const rank = new Map(prodShow.ordered.map((p, i) => [p.id, i]));
     setProducts(ps => ps.slice().sort((a, b) => (rank.has(a.id) ? rank.get(a.id) : 1e9) - (rank.has(b.id) ? rank.get(b.id) : 1e9)));
     setProdSort("order");
@@ -4511,7 +4529,11 @@ function App() {
   /* ⭐⭐ 「이 줄에 합칠 수 있는가」 판정은 여기 «한 벌»이다 (안전장치 204 · 197 교훈).
      🔴 전에는 같은 조건이 `find` 와 `findIndex` «두 줄»에 복사돼 있었다. 조건을 두 곳에 따로
         더하면 한쪽만 고쳐진 채 지나가고, 역검증까지 무뎌진다(197 이 실제 사례다). */
-  const canMergeOrder = (o, n, name, price) => o.nick === n && o.name === name && o.price === price && !o.canceled && !o.done && !o.keepLock;
+  /* ⭐⭐ 안전장치 271 (2026-12-13 · Fable 점검 ② · 설계안 §5-128) — 킵 입금 «표식»(`keepPaidRef`)이 붙은 줄에도 합치지 않는다.
+     🔴 합치면 «같은 상품을 한 번 더» 담았을 때 표식 줄 수량만 늘어 새 줄이 없다 → 추가분(`keepDelta`)이 0원 →
+        입금 칩 한 번에 받은 돈 기록이 0원이 되고 표식이 지워졌다(266 이 못 막았다 · `t_keepmerge`).
+     ⚠ 지난 킵 잠금(`keepLock`)과 «같은 방식»이다 — 새 줄로 담으면 표식이 없어 추가분으로 잡힌다. */
+  const canMergeOrder = (o, n, name, price) => o.nick === n && o.name === name && o.price === price && !o.canceled && !o.done && !o.keepLock && !o.keepPaidRef;
 
   /* ⚠ 잠긴 줄은 «어느 경로로 와도» 못 고친다 — 화면에서 버튼을 숨기는 것만으로는 한 겹뿐이다.
         조용히 무시하면 사장님이 「왜 안 되지」 하신다. 무엇을 하셔야 하는지 함께 알린다. */
@@ -4749,6 +4771,33 @@ function App() {
         }
       }
     }
+    /* ⭐⭐ 안전장치 271 — 표식 줄의 「＋」는 수량을 올리지 않고 «표식 없는 줄»에 더한다(없으면 새로 만든다).
+          표식 줄 수량이 늘면 추가분이 «안 보여» 받은 돈이 빠진다(`canMergeOrder` 주석). */
+    const tgt = orders.find(x => x.id === id);
+    if (d > 0 && tgt && tgt.keepPaidRef) {
+      setOrders(os => {
+        const i = os.findIndex(x => canMergeOrder(x, tgt.nick, tgt.name, tgt.price));
+        if (i >= 0) {
+          const cp = [...os];
+          cp[i] = {
+            ...cp[i],
+            qty: cp[i].qty + d
+          };
+          return cp;
+        }
+        return [...os, {
+          id: uid(),
+          productId: tgt.productId,
+          nick: tgt.nick,
+          name: tgt.name,
+          price: tgt.price,
+          qty: d,
+          canceled: false,
+          ts: Date.now()
+        }];
+      });
+      return;
+    }
     setOrders(os => os.map(o => o.id === id ? {
       ...o,
       qty: Math.max(1, o.qty + d)
@@ -4879,6 +4928,20 @@ function App() {
     if (!hasRef) return keepGot(c, sum, nick); // 📌 옛 킵 — 사장님 결정 (다)
     const fresh = (list || []).filter(o => !o.keepPaidRef).reduce((a, o) => a + (Number(o.price) || 0) * (Number(o.qty) || 0), 0);
     return Math.max(0, keepGot(c, fresh, nick));
+  };
+  /* ⭐⭐ 안전장치 271 (Fable 점검 ③) — 확인 카드(5-31·263·266)의 금액은 «지금 주문»에서 다시 계산한다.
+     🔴 전에는 카드를 띄울 때 금액을 굳혔다. 카드를 둔 채 상품을 더 담고 「받았습니다」를 누르면
+        «옛 금액»만 기록되는데 표식은 «새 줄까지» 붙어, 새 상품은 돈 기록 없이 「이미 받음」이 됐다.
+     ⭐ 화면에 보이는 금액 = 누르는 순간 기록되는 금액. `keepDelta` 한 벌 그대로(213) — 판정을 새로 만들지 않는다. */
+  const keepAskLive = (ka, n, c, list, sum) => {
+    const got = keepDelta(c, list, sum, n);
+    const goods = ka.extra ? list.filter(o => !o.keepPaidRef).reduce((a, o) => a + (Number(o.price) || 0) * (Number(o.qty) || 0), 0) : sum;
+    return {
+      got,
+      goods,
+      fee: got - goods,
+      had: Number(c.keepPaid) || 0
+    };
   };
 
   // "" 없음 / "part" 부분환불 / "allpart" 상품은 다 환불했지만 배송비는 받는 중 / "all" 전체환불
@@ -13366,50 +13429,54 @@ function App() {
         pickup: !c.pickup,
         freeShip: c.pickup ? c.freeShip : false
       })
-    }, "픽업"))), keepAsk && keepAsk.nick === n && keepAsk.date === bdate && c.paid && (keepAsk.hold ? c.keep : !c.keep) && /*#__PURE__*/React.createElement("div", {
-      className: "refundpanel keeppaidpanel"
-    }, keepAsk.extra ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
-      className: "rptitle"
-    }, "⚠ 「", n, "」 은 입금 표시가 있는데 추가분 ", won(keepAsk.got), "원이 받은 돈에 없습니다"), /*#__PURE__*/React.createElement("div", {
-      className: "sub"
-    }, "지금 받은 돈 기록은 ", won(keepAsk.had), "원입니다. 새로 담은 추가분을 받으셨으면 기록해 둘까요?", /*#__PURE__*/React.createElement("br", null), "추가분 상품 ", won(keepAsk.goods), keepAsk.fee > 0 ? ` + 배송비 ${won(keepAsk.fee)}` : "", " = ", /*#__PURE__*/React.createElement("b", null, won(keepAsk.got), "원"), " ", "→ 기록 후 ", won(keepAsk.had + keepAsk.got), "원")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
-      className: "rptitle"
-    }, "⚠ 「", n, "」 은 입금 표시가 있는데 킵 입금액이 0원입니다"), /*#__PURE__*/React.createElement("div", {
-      className: "sub"
-    }, "킵으로 두면 이 돈이 결산·요약본에서 빠집니다. 받으신 금액을 기록해 둘까요?", /*#__PURE__*/React.createElement("br", null), "상품 ", won(keepAsk.goods), " + 배송비 ", won(keepAsk.fee), " = ", /*#__PURE__*/React.createElement("b", null, won(keepAsk.got), "원"))), /*#__PURE__*/React.createElement("div", {
-      className: "rpfoot"
-    }, /*#__PURE__*/React.createElement("button", {
-      className: "btn primary",
-      onClick: () => {
-        touchKeep(n); // ⭐ 「직접 켠 킵」 표시 (191)
-        setCust(n, {
-          keep: true,
-          paid: true,
-          keepPaid: (Number(c.keepPaid) || 0) + keepAsk.got,
-          keepPaidLast: keepAsk.got,
-          shipPaid: true
-        });
-        /* ⭐⭐ 안전장치 209 — 입금 칩과 «같은 규칙». 판정을 두 곳에 두지 않는다. */
-        markKeepPaidRef(list);
-        setKeepAsk(null);
-        showToast(`✓ 「${n}」 킵 입금 ${won(keepAsk.got)}원 기록 — 다음 발송 때 배송비는 받지 않습니다`);
-      }
-    }, won(keepAsk.got), "원 받았습니다 — 킵 입금으로 기록"), /*#__PURE__*/React.createElement("button", {
-      className: "btn",
-      onClick: () => {
-        // ⚠ 「입금 표시 + 킵 입금 0」이라는 애매한 상태를 남기지 않는다 (사장님 결정 · 5차)
-        touchKeep(n); // ⭐ 「직접 켠 킵」 표시 (191)
-        setCust(n, {
-          keep: true,
-          paid: false
-        });
-        setKeepAsk(null);
-        showToast(`「${n}」 아직 안 받은 것으로 두고 입금 표시를 껐습니다`);
-      }
-    }, "아직 안 받았습니다 — 입금 표시를 끕니다"), /*#__PURE__*/React.createElement("button", {
-      className: "btn ghost",
-      onClick: () => setKeepAsk(null)
-    }, keepAsk.hold ? "취소 — 그대로 둡니다" : "취소 — 킵을 켜지 않습니다"))), list.length === 0 && /*#__PURE__*/React.createElement("div", {
+    }, "픽업"))), keepAsk && keepAsk.nick === n && keepAsk.date === bdate && c.paid && (keepAsk.hold ? c.keep : !c.keep) && (() => {
+      const ka = keepAskLive(keepAsk, n, c, list, sum); // ⭐ 271 — 굳힌 금액이 아니라 «지금» 금액
+      if (ka.got <= 0) return null; // 추가분이 사라졌으면 기록할 게 없다
+      return /*#__PURE__*/React.createElement("div", {
+        className: "refundpanel keeppaidpanel"
+      }, keepAsk.extra ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+        className: "rptitle"
+      }, "⚠ 「", n, "」 은 입금 표시가 있는데 추가분 ", won(ka.got), "원이 받은 돈에 없습니다"), /*#__PURE__*/React.createElement("div", {
+        className: "sub"
+      }, "지금 받은 돈 기록은 ", won(ka.had), "원입니다. 새로 담은 추가분을 받으셨으면 기록해 둘까요?", /*#__PURE__*/React.createElement("br", null), "추가분 상품 ", won(ka.goods), ka.fee > 0 ? ` + 배송비 ${won(ka.fee)}` : "", " = ", /*#__PURE__*/React.createElement("b", null, won(ka.got), "원"), " ", "→ 기록 후 ", won(ka.had + ka.got), "원")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+        className: "rptitle"
+      }, "⚠ 「", n, "」 은 입금 표시가 있는데 킵 입금액이 0원입니다"), /*#__PURE__*/React.createElement("div", {
+        className: "sub"
+      }, "킵으로 두면 이 돈이 결산·요약본에서 빠집니다. 받으신 금액을 기록해 둘까요?", /*#__PURE__*/React.createElement("br", null), "상품 ", won(ka.goods), " + 배송비 ", won(ka.fee), " = ", /*#__PURE__*/React.createElement("b", null, won(ka.got), "원"))), /*#__PURE__*/React.createElement("div", {
+        className: "rpfoot"
+      }, /*#__PURE__*/React.createElement("button", {
+        className: "btn primary",
+        onClick: () => {
+          touchKeep(n); // ⭐ 「직접 켠 킵」 표시 (191)
+          setCust(n, {
+            keep: true,
+            paid: true,
+            keepPaid: (Number(c.keepPaid) || 0) + ka.got,
+            keepPaidLast: ka.got,
+            shipPaid: true
+          });
+          /* ⭐⭐ 안전장치 209 — 입금 칩과 «같은 규칙». 판정을 두 곳에 두지 않는다. */
+          markKeepPaidRef(list);
+          setKeepAsk(null);
+          showToast(`✓ 「${n}」 킵 입금 ${won(ka.got)}원 기록 — 다음 발송 때 배송비는 받지 않습니다`);
+        }
+      }, won(ka.got), "원 받았습니다 — 킵 입금으로 기록"), /*#__PURE__*/React.createElement("button", {
+        className: "btn",
+        onClick: () => {
+          // ⚠ 「입금 표시 + 킵 입금 0」이라는 애매한 상태를 남기지 않는다 (사장님 결정 · 5차)
+          touchKeep(n); // ⭐ 「직접 켠 킵」 표시 (191)
+          setCust(n, {
+            keep: true,
+            paid: false
+          });
+          setKeepAsk(null);
+          showToast(`「${n}」 아직 안 받은 것으로 두고 입금 표시를 껐습니다`);
+        }
+      }, "아직 안 받았습니다 — 입금 표시를 끕니다"), /*#__PURE__*/React.createElement("button", {
+        className: "btn ghost",
+        onClick: () => setKeepAsk(null)
+      }, keepAsk.hold ? "취소 — 그대로 둡니다" : "취소 — 킵을 켜지 않습니다")));
+    })(), list.length === 0 && /*#__PURE__*/React.createElement("div", {
       className: "empty small"
     }, rs ? "환불 처리됨 — 상품 금액과 배송비가 매출에서 빠졌습니다" : doneOrders.some(o => o.nick === n) ? "이미 다 보낸 손님입니다 — 새 주문이 들어오면 여기에 다시 잡힙니다" : "유효 주문 없음 (전체 취소됨)"), list.length > 0 && openMsg[n] && /*#__PURE__*/React.createElement("pre", {
       className: "msg"
