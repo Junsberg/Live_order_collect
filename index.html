@@ -774,6 +774,35 @@ const trkLenOk = s => {
   return n >= TRK_MIN && n <= TRK_MAX;
 };
 
+/* ⭐⭐ 안전장치 276 (2026-12-19 46차 «8부» · 📌 사장님 요청) — 배송지 입력칸 «실수 방지»
+   · 이름·연락처·주소: «맨 앞» 공백은 입력되지 않는다(타이핑·붙여넣기 모두). 칸을 떠나면(blur) 앞뒤 공백을 정리한다.
+   · 연락처: 숫자·하이픈만(공백·글자는 조용히 빠진다) · 숫자는 «11자리까지» (010-0000-0000).
+     ⚠ 이미 11자리를 넘는 «옛 값»은 지우는 방향(자릿수가 줄거나 같은 편집)은 막지 않는다 — 그래야 고칠 수 있다.
+     ⚠ 안심번호(12자리)·국제번호는 일부러 막는다(사장님 결정). 필요해지면 PHONE_MAX_DIGITS 만 바꾼다.
+   ⚠ 「들어오는 값」만 손댄다 — 이미 저장된 옛 값은 그 칸을 만지기 전에는 안 바뀐다. */
+const PHONE_MAX_DIGITS = 11;
+/* ⭐ 안전장치 277 (2026-12-19) — 위탁출고서 «박스 수 대조»: 주문수량 ÷ 이 값 = 필요한 박스 수.
+   청정원 저당홍초 기준 «15개 = 1박스» (2026-12-18 실파일 52줄이 전부 이 규칙 · 사장님 확인).
+   ⚠ 다른 상품이 위탁으로 나가면 이 값이 달라진다 — 그때는 15의 배수가 아닌 줄이 «판단 불가»로 알려진다. */
+const CONSIGN_BOX_UNIT = 15;
+const trimLead = v => String(v == null ? "" : v).replace(/^\s+/, "");
+// 연락처 입력값 정리. { value: 저장할 값, over: 자리수 초과로 «거부»했는가, paste: 한 번에 여러 글자가 들어왔는가 }
+const cleanPhoneInput = (raw, prev) => {
+  const v = String(raw == null ? "" : raw).replace(/[^0-9-]/g, "").replace(/^-+/, "");
+  const d = v.replace(/\D/g, "").length;
+  const pd = String(prev == null ? "" : prev).replace(/\D/g, "").length;
+  if (d > PHONE_MAX_DIGITS && d > pd) return {
+    value: String(prev == null ? "" : prev),
+    over: true,
+    paste: d - pd > 1
+  };
+  return {
+    value: v,
+    over: false,
+    paste: false
+  };
+};
+
 // 저장된 데이터 안의 운송장을 전부 숫자만으로 정리. 실제로 바뀐 게 있으면 changed>0.
 const migrateTrk = (shipData, customers) => {
   let changed = 0;
@@ -4127,6 +4156,24 @@ function App() {
       ...patch
     }
   }));
+  // ⭐ 안전장치 276 — 칸을 떠날 때 앞뒤 공백을 정리한다(바뀐 게 없으면 아무것도 안 한다)
+  const trimCustField = (n, key, val) => {
+    const t = String(val == null ? "" : val).trim();
+    if (t !== String(val == null ? "" : val)) setCust(n, {
+      [key]: t
+    });
+  };
+  // ⭐ 안전장치 276 — 연락처: 숫자·하이픈만, 숫자 11자리까지. 자리수를 넘는 «한 글자»는 조용히 무시, «붙여넣기»는 알린다.
+  const onPhoneInput = (n, raw, prev) => {
+    const r = cleanPhoneInput(raw, prev);
+    if (r.over) {
+      if (r.paste) showToast(`⚠ 연락처는 숫자 ${PHONE_MAX_DIGITS}자리까지입니다 — 붙여넣은 값이 길어 넣지 않았습니다`);
+      return;
+    }
+    setCust(n, {
+      phone: r.value
+    });
+  };
 
   // 들어온 닉네임을 이미 등록된 닉네임으로 맞춰준다.
   // 겉보기 같은데 조합형/완성형이나 공백 개수만 다른 경우를 같은 사람으로 본다.
@@ -6904,7 +6951,8 @@ function App() {
           ord: cOrd,
           trk: cTrk,
           rcv: cRcv,
-          tel: cTel
+          tel: cTel,
+          qty: find("주문수량", "수량")
         };
         break;
       }
@@ -6939,6 +6987,7 @@ function App() {
       badLen = [],
       extraBoxes = [],
       ambiguous = [];
+    const boxTally = {}; // 닉네임 → { qty, boxes } (박스 수 대조용 · 안전장치 277)
     let skipped = 0;
     for (let r = headRow + 1; r <= ref.e.r; r++) {
       const rcvName = clean(V(r, col.rcv));
@@ -7044,6 +7093,43 @@ function App() {
         first: tracking,
         nums: extra
       });
+      if (col.qty >= 0) {
+        const bt = boxTally[nick] || (boxTally[nick] = {
+          qty: 0,
+          boxes: 0,
+          bad: false
+        });
+        const qn = Number(String(V(r, col.qty)).replace(/[^\d.]/g, ""));
+        if (Number.isFinite(qn) && qn > 0) bt.qty += qn;else bt.bad = true;
+        bt.boxes += (tracking ? 1 : 0) + extra.length;
+      }
+    }
+    /* ⭐ 안전장치 277 — 박스 수 대조: 필요한 박스(주문수량 ÷ 15) 와 파일의 송장 개수를 «고객별»로 견준다.
+       ⚠ 경고만 한다 — 입력은 막지 않는다(실제 출고서가 맞고 우리 계산이 틀릴 수도 있다).
+       ⚠ 송장이 «하나도» 없는 파일(= 요청서)은 대조하지 않는다 — 송장이 없는 게 정상이라 경고가 쏟아진다. */
+    let boxCheck = null;
+    const bnicks = Object.keys(boxTally);
+    if (bnicks.length && bnicks.some(n => boxTally[n].boxes > 0)) {
+      const bad = [];
+      bnicks.forEach(n => {
+        const t = boxTally[n];
+        if (t.bad || t.qty % CONSIGN_BOX_UNIT !== 0) {
+          bad.push({
+            nick: n,
+            why: `수량 ${t.bad ? "?" : t.qty} → ${CONSIGN_BOX_UNIT}의 배수가 아니라 판단 불가`
+          });
+          return;
+        }
+        const need = t.qty / CONSIGN_BOX_UNIT;
+        if (need !== t.boxes) bad.push({
+          nick: n,
+          why: `수량 ${t.qty} → 박스 ${need}개 필요 · 송장 ${t.boxes ? t.boxes + "개" : "없음"}`
+        });
+      });
+      boxCheck = {
+        total: bnicks.length,
+        bad
+      };
     }
     return {
       data: Object.values(map),
@@ -7053,7 +7139,8 @@ function App() {
       dup,
       badLen,
       extraBoxes,
-      ambiguous
+      ambiguous,
+      boxCheck
     };
   };
 
@@ -7689,7 +7776,8 @@ function App() {
         dup,
         badLen,
         extraBoxes,
-        ambiguous
+        ambiguous,
+        boxCheck
       } = res;
       if (data.length === 0 && mismatch.length === 0 && unknown.length === 0 && badLen.length === 0 && ambiguous.length === 0) {
         showToast("❌ 이 파일에서 우리 출고 건을 찾지 못했습니다" + (skipped ? ` (우리 방송분이 아닌 줄 ${skipped}건은 건너뜀)` : ""));
@@ -7697,6 +7785,14 @@ function App() {
       }
       if (data.length > 0) mergeShipData(data, "위탁", extraBoxes);
       if (skipped) showToast(`ℹ 우리 방송분이 아닌 줄 ${skipped}건은 건너뛰었습니다 (다른 주문건)`);
+      // ⭐ 안전장치 277 — 박스 수 대조 결과: 어긋난 사람을 알리고, 다 맞으면 «대조가 돌았다»는 것을 알려준다
+      if (boxCheck) {
+        if (boxCheck.bad.length) {
+          showToast(`⚠ 박스 수가 맞지 않는 사람 ${boxCheck.bad.length}명 — 출고서를 확인해주세요: ` + boxCheck.bad.map(x => `${x.nick}(${x.why})`).join(" / "));
+        } else {
+          showToast(`✓ 박스 수 대조 ${boxCheck.total}명 모두 일치 (수량 ÷ ${CONSIGN_BOX_UNIT} = 송장 개수)`);
+        }
+      }
       // 추가 박스(가로로 이어 쓴 2·3·4번째 송장)는 mergeShipData 가 «첫 번호가 붙은 사람에게만» 줄로 만든다 (안전장치 275)
       if (ambiguous.length) {
         showToast(`⚠ 전화번호·이름이 같은 고객이 둘 이상이라 넣지 않았습니다 ${ambiguous.length}건: ` + ambiguous.slice(0, 3).map(x => `${x.rcvName}(${x.nicks.join(" / ")})`).join(", ") + " — ✎ 직접 수정으로 넣어주세요");
@@ -13889,24 +13985,25 @@ function App() {
         placeholder: "이름",
         value: c.name,
         onChange: e => setCust(n, {
-          name: e.target.value
+          name: trimLead(e.target.value)
         }),
+        onBlur: e => trimCustField(n, "name", e.target.value),
         onKeyDown: endEdit
       }), /*#__PURE__*/React.createElement("input", {
         className: "in grow",
         placeholder: "연락처 (010-)",
+        inputMode: "tel",
         value: c.phone,
-        onChange: e => setCust(n, {
-          phone: e.target.value
-        }),
+        onChange: e => onPhoneInput(n, e.target.value, c.phone),
         onKeyDown: endEdit
       })), /*#__PURE__*/React.createElement("input", {
         className: "in",
         placeholder: "주소",
         value: c.addr,
         onChange: e => setCust(n, {
-          addr: e.target.value
+          addr: trimLead(e.target.value)
         }),
+        onBlur: e => trimCustField(n, "addr", e.target.value),
         onKeyDown: endEdit
       }), /*#__PURE__*/React.createElement("input", {
         className: "in",
