@@ -7888,6 +7888,13 @@ function App() {
   const [trkEditMode, setTrkEditMode] = useState(false);
   const [trkPicked, setTrkPicked] = useState({}); // "닉#차수" → true
   const [trkDelArm, setTrkDelArm] = useState(false);
+  /* ⭐⭐ 안전장치 278 (2026-12-19 46차 «9부» · 📌 사장님 결정 「확인 한 번 더 + 되돌리기 기록」)
+     입금 칩을 «끄면» 받은 돈 기록(keepPaid)·표식·배송비 기입금이 즉시 지워졌다(계측 m_payoff47.js).
+     지난 방송에서 받은 돈을 불러온 손님이면 칩을 잘못 한 번 누르는 것만으로 그 돈의 기록이 사라진다.
+     ⭐ 받은 돈 기록이 있을 때만 «첫 탭은 경고만» · 4초 안의 «두 번째 탭»에서 해제하고, 해제 «직전»에 되돌리기 기록을 남긴다.
+     ⚠ 끄는 «동작»(208 · 5-32 · 209)은 그대로다 — 그 앞에 확인과 기록만 둔다.
+     ⚠ 받은 돈 기록이 없는 일반 손님은 예전처럼 한 번에 꺼진다. */
+  const [payOffArm, setPayOffArm] = useState("");
   const trkKey = d => `${d.nick}#${seqOf(d)}#${boxOf(d)}`;
   const isClosedRow = d => orders.some(o => o.nick === d.nick && o.done && (Number(o.doneSeq) || 1) === seqOf(d));
   /* ⭐⭐ 2026-08-25 23차 (미결 28) — 「지울 수 있는 줄인가」 판정을 «한 곳»에만 둔다.
@@ -13691,7 +13698,7 @@ function App() {
         notified: !c.notified
       })
     }, "안내"), /*#__PURE__*/React.createElement("button", {
-      className: "chip pay" + (c.paid ? " on" : ""),
+      className: "chip pay" + (c.paid ? " on" : "") + (payOffArm === n ? " arm" : ""),
       onClick: () => {
         const on = !c.paid;
         // ⚠ 킵 상태에서 입금하면 상품값 + 배송비를 함께 받는다.
@@ -13738,6 +13745,16 @@ function App() {
             hold: true
           });
         } else if (!on && (c.keep || (Number(c.keepPaid) || 0) > 0)) {
+          /* ⭐⭐ 안전장치 278 — 받은 돈 기록이 «지워질» 때는 한 번 더 확인하고, 지우기 «직전»에 되돌리기 기록을 남긴다. */
+          if ((Number(c.keepPaid) || 0) > 0) {
+            if (payOffArm !== n) {
+              setPayOffArm(n);
+              setTimeout(() => setPayOffArm(v => v === n ? "" : v), 4000);
+              return;
+            }
+            setPayOffArm("");
+            takeSnap(`입금 해제 직전 (${n} · 받은 돈 ${won(Number(c.keepPaid) || 0)}원 기록)`);
+          }
           /* 입금을 취소하면 이번에 기록한 금액도 되돌린다.
              ⚠ 「켤 때 더한 금액」을 기록해 두고 그것을 뺀다 (5-32).
                 sum + shipFee 로 추정하면 픽업·무료배송·배송비기입금 손님에게서
@@ -13920,7 +13937,9 @@ function App() {
     }, openMemo[n] ? "특이사항 접기" : c.memo ? "특이사항 ✓" : "특이사항"), /*#__PURE__*/React.createElement("button", {
       className: "btn",
       onClick: () => setOrdView(v => v === n ? null : n)
-    }, ordView === n ? "주문 상품 접기" : "📦 주문 상품")), openMemo[n] && /*#__PURE__*/React.createElement("div", {
+    }, ordView === n ? "주문 상품 접기" : "📦 주문 상품")), payOffArm === n && /*#__PURE__*/React.createElement("div", {
+      className: "payoffwarn"
+    }, "⚠ 받은 돈 ", won(Math.min(Number(c.keepPaidLast) || 0 || sum + shipFee, Number(c.keepPaid) || 0)), "원 기록이 지워집니다 — 입금을 ", /*#__PURE__*/React.createElement("b", null, "한 번 더"), " 누르면 해제합니다 (4초 안에 · 해제 직전 되돌리기 기록이 남습니다)"), openMemo[n] && /*#__PURE__*/React.createElement("div", {
       className: "custform",
       onBlur: regBlur
     }, /*#__PURE__*/React.createElement("input", {
@@ -16073,6 +16092,8 @@ const CSS = `
 .btn.cj { background: #d81f26; border-color: #d81f26; color: #fff; }
 .btn.cj:disabled { opacity: .4; cursor: default; }
 .btn.consignup { background: #7c3aed; border-color: #7c3aed; color: #fff; }
+.chip.pay.arm { outline: 3px solid #d97706; outline-offset: 1px; }
+.payoffwarn { margin: 6px 0 2px; padding: 8px 10px; border-radius: 8px; background: #fff4e0; border: 1px solid #d97706; color: #8a4b00; font-size: 13px; line-height: 1.45; }
 .uprow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
 .uprow .btn { width: 100%; }
 @media (max-width: 560px) { .dlrow { grid-template-columns: 1fr; } }
