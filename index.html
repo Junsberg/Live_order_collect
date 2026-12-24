@@ -849,7 +849,13 @@ const isBlankDay = p => !!p && !(p.orders || []).length && !(p.products || []).l
       안 올리면 옛 규칙으로 만든 요약이 서버에 그대로 남는다. 본문은 안 바뀌었으니
       src_hash 로는 절대 못 잡는다 — 「틀린 걸 알아도 어느 날짜가 틀렸는지」 못 찾게 된다.
    1 = 2026-07-28 최초 (킵 제외 · 차수 마감분 포함 · noFee 4종 · 환불 분리) */
-const CALC_VER = 8; /* ⭐⭐ 2026-11-12 45차 (안전장치 265 · 📌 사장님) — **입금 판정이 «주문 단위»가 되었다.**
+const CALC_VER = 9; /* ⭐⭐ 2026-12-24 47차 (안전장치 279 · 📌 사장님) — **«조건부 무료배송»이 생겼다.**
+                          설정에서 켜면 «그 차수 상품금액 합계(쿠폰 뒤)가 기준 이상인 사람»의 배송비가 0이 된다.
+                          ⚠ 켜지 않은 날(= 지난 방송 전부)은 계산이 «한 글자도» 안 바뀐다 — 영향받는 날짜는 «켠 채로 열린 날»뿐이다.
+                          ⚠ 그래도 올린 이유: 새로고침 안 한 PC(옛 코드)가 «켠 날»을 옛 규칙으로 요약해 올리면
+                            `src_hash`(본문 지문)로는 못 잡는다 — 번호가 다르면 「계산 규칙 8↔9」로 드러난다(money-rules §4).
+                          ⚠ 부작용: 지난 날짜(8) 요약본에는 「계산 규칙 8↔9」 안내가 «뜰 수 있다» — 금액은 그대로인 의도한 표시다.
+                       ⭐⭐ 2026-11-12 45차 (안전장치 265 · 📌 사장님) — **입금 판정이 «주문 단위»가 되었다.**
                           전에는 «사람 단위»라, 1차 입금·출고 뒤 같은 손님의 2차 주문이 미입금이어도 2차 상품값·배송비가
                           입금(`paid_goods`·`paid_ship_fee`·`paid_orders`)으로 잡혔다. 이제 입금된 차수만 센다.
                           ⚠ 영향받는 날짜는 «출고 뒤 같은 손님이 미입금으로 재주문(또는 반대)한 날»뿐이다.
@@ -984,12 +990,26 @@ function App() {
     cj: 3000,
     consign: 3000
   };
+  const FREE_MIN_DEFAULT = 50000; // 279 — 「조건부 무료배송」 기준 금액의 «처음 값»(화면 표시용 · 저장은 사장님이 켤 때)
   const [shipCost, setShipCost] = useState(SHIP_COST_DEFAULT);
   // 옛 자료(shipCost 없음)를 읽어도 기본값으로 채운다 — 빈 칸이면 운임 0이 되어 마진이 부풀려진다
   const readShipCost = v => ({
     lotte: Number(v && v.lotte) > 0 ? Number(v.lotte) : SHIP_COST_DEFAULT.lotte,
     cj: Number(v && v.cj) > 0 ? Number(v.cj) : SHIP_COST_DEFAULT.cj,
-    consign: Number(v && v.consign) > 0 ? Number(v.consign) : SHIP_COST_DEFAULT.consign
+    consign: Number(v && v.consign) > 0 ? Number(v.consign) : SHIP_COST_DEFAULT.consign,
+    /* ⭐⭐ 안전장치 279 (2026-12-24 47차 · 📌 사장님) — 「조건부 무료배송」 정책도 «그날 자료»에 함께 저장한다.
+          shipCost 와 «같은 자리»에 둔 이유: 이 객체는 payload · 서버 · 되돌리기 기록 · 엑셀 복원 · 충돌 비교를
+          이미 «전부» 거쳐 간다 — 새 최상위 키를 만들면 그 열댓 곳을 모두 고쳐야 하고 하나만 빠져도 조용히 사라진다.
+          🔴 **옛 자료의 «모양»을 바꾸지 않는다** — 필드가 «있을 때만» 옮긴다. 없는데 기본값(꺼짐·50,000)을 채워 넣으면
+             서버에 이미 있는 모든 날짜가 「이 기기와 서버가 다릅니다」로 비교되어 카드가 뜨고 불필요한 저장이 돈다
+             (처음 구현에서 실제로 그랬다 — t_samecard · t_snapsame · t_srv · t_boxsync 가 잡았다).
+          ⚠ 옛 자료(필드 없음)는 «꺼짐» — 지난 방송은 그날 규칙 그대로여야 한다. */
+    ...(v && v.freeOn !== undefined ? {
+      freeOn: !!v.freeOn
+    } : {}),
+    ...(v && v.freeMin != null && v.freeMin !== "" && Number.isFinite(Number(v.freeMin)) && Number(v.freeMin) >= 0 ? {
+      freeMin: Math.floor(Number(v.freeMin))
+    } : {}) // ⚠ 0 은 0 으로 읽는다(= 적용 안 함)
   });
   const [bdate, setBdate] = useState(todayISO());
   const [pickState, setPickState] = useState({});
@@ -3086,6 +3106,7 @@ function App() {
         doneFee,
         donePaid,
         doneCust,
+        doneAuto,
         ...rest
       } = x;
       /* ⚠ 마감 정보를 버리지 않고 보관한다.
@@ -4039,6 +4060,17 @@ function App() {
   //   refundAll 전체환불 → 배송비까지 돌려줌 (0-3에서 UI 추가 · 조건은 미리 넣어둠)
   //   shipPaid  킵 때 배송비까지 미리 받음 → 발송할 때 또 받으면 안 됨 ⭐ 5-19
   const noFee = c => !!(c && (c.pickup || c.freeShip || c.refundAll || c.shipPaid));
+  /* ⭐⭐ 안전장치 279 (2026-12-24 47차 · 📌 사장님 「5만원 이상 구매시 무료배송 · 설정에서 켜면 자동으로 배송비가 빠지게」)
+     «조건부 무료배송» 판정은 **여기 한 곳**에서만 한다 (money-rules §1 — 같은 판정을 두 곳에 두지 않는다).
+     📌 사장님 결정: 기준 = «그 차수의 상품금액 합계 (쿠폰 할인 뒤)» · 킵으로 이미 받은 상품도 합계에 넣는다.
+       · 쿠폰은 음수 가격의 주문 줄이라 합계에 «이미» 빠져 있다 · 킵 불러온 줄도 같은 목록(마감 전 · 취소 아님)에 있다.
+       · 마감(출고완료)된 차수는 합계에서 빠진다 → 2차 주문은 «자기 합계»로 다시 판정한다(차수마다 배송비를 받는 기존 규칙 그대로).
+       · 보낼 것이 없으면(`hasNewShipment` 거짓) 배송비 자체가 없으므로 «자동 무배»도 아니다(잠금해제 배송비 계산을 건드리지 않는다).
+     ⚠ 손으로 누른 무료배송·픽업·환불·배송비 기입금(`noFee`)은 «그대로» 먼저 본다 — 그쪽이 이기면 자동 배지는 안 단다. */
+  const freeRuleOn = !!(shipCost && shipCost.freeOn) && (Number(shipCost.freeMin) || 0) > 0;
+  const freeMinShown = shipCost && shipCost.freeMin != null ? shipCost.freeMin : FREE_MIN_DEFAULT; // 설정 칸에 보이는 값(저장 전에는 처음 값)
+  const nowSumOf = n => orders.filter(o => o.nick === n && !o.canceled && !o.done).reduce((t, o) => t + o.price * o.qty, 0);
+  const autoFreeOf = n => freeRuleOn && hasNewShipment(n) && nowSumOf(n) >= Number(shipCost.freeMin);
   // ⚠ 마감만 남은 사람은 이번에 보낼 게 없으므로 배송비도 0이다.
   const hasOpenOrder = n => orders.some(o => o.nick === n && !o.canceled && !o.done);
   /* ⭐ 「진짜 새 발송」이 있는가 (2026-07-31 5차 · 사장님 실사용에서 나옴)
@@ -4055,7 +4087,24 @@ function App() {
   const unlockedFeeOf = n => orders.filter(o => o.nick === n && !o.canceled && !o.done && o.wasDone).reduce((t, o) => t + (Number(o.wasDone.fee) || 0), 0);
   /* ⚠ 상단바·정산서·결산이 **같은 값**을 써야 한다. 한 곳만 고치면 나머지가 어긋난 채 통과한다
         (역검증에서 실제로 그랬다 — feeOf 만 되돌려도 검사가 통과했다). */
-  const feeOf = nick => noFee(customers[nick]) ? 0 : hasNewShipment(nick) ? shipFee : unlockedFeeOf(nick);
+  const feeOf = nick => noFee(customers[nick]) || autoFreeOf(nick) ? 0 : hasNewShipment(nick) ? shipFee : unlockedFeeOf(nick);
+  /* ⭐ 안전장치 279 — 설정의 「조건부 무료배송」 켜기·끄기.
+     켜는 «순간» 이미 담긴 주문의 배송비가 바로 바뀐다 → 되돌리기 기록을 먼저 남긴다(화면에서 값이 사라지는 작업은 스냅샷 — project-map 4-3). */
+  const toggleFreeRule = () => {
+    const next = !(shipCost && shipCost.freeOn);
+    const min = Math.floor(Number(freeMinShown) || 0);
+    if (next && !(min > 0)) {
+      showToast("⚠ 기준 금액을 먼저 입력해 주세요");
+      return;
+    }
+    takeSnap(`조건부 무료배송 ${next ? "켜기" : "끄기"} 직전 (기준 ${won(min)}원)`);
+    setShipCost(v => ({
+      ...v,
+      freeOn: next,
+      freeMin: min
+    })); // 켜는 순간 기준 금액도 «같이» 저장한다
+    showToast(next ? `✓ 조건부 무료배송 켬 — 상품금액 ${won(min)}원 이상은 배송비 0원 (이미 담긴 주문에도 바로 적용됩니다)` : "✓ 조건부 무료배송 끔 — 배송비가 다시 붙습니다");
+  };
   // 배송비를 실제로 내는 사람 수
   /* ⚠ 상단바 배송비도 「진짜 새 발송」 기준이다 (2026-07-31 5차).
         잠금해제로 되돌린 주문(wasDone)만 열려 있으면 택배가 또 나가지 않으므로 배송비도 없다.
@@ -4947,7 +4996,7 @@ function App() {
         잠금해제로 되돌린 주문만 열려 있으면 배송비는 이미 1차에 받았다.
         여기서 또 더하면 「킵으로 받은 돈」이 배송비만큼 부풀려지고,
         shipPaid 가 켜져 다음 발송 때 배송비를 못 받는다. */
-  const keepGot = (c, sum, nick) => sum + (noFee(c) || nick && !hasNewShipment(nick) ? 0 : shipFee);
+  const keepGot = (c, sum, nick) => sum + (noFee(c) || nick && (!hasNewShipment(nick) || autoFreeOf(nick)) ? 0 : shipFee); // 279 — 자동 무배면 킵 입금에도 배송비를 더하지 않는다
 
   /* ⭐⭐ 안전장치 213 (2026-09-01 27차 · 미결 49 · **사장님 실사용 보고**)
      🔴 전에는 `keepPaid = 기존 + keepGot(c, sum, n)` 이었다. `sum` 은 그 손님 «화면 주문 전부»라
@@ -5190,7 +5239,8 @@ function App() {
     const lines = list.map(o => `${o.name}_${o.qty}개*${o.price}원=${o.price * o.qty}원` + (o.keepLock ? "(지난 킵-입금완료)" : ""));
     const fee = feeOf(n);
     const c = cust(n);
-    const why = c.pickup ? "픽업수령" : c.freeShip ? "무료배송" : c.shipPaid ? "배송비 기입금" : "배송비 없음";
+    const autoFree = !c.pickup && !c.freeShip && !c.refundAll && autoFreeOf(n);
+    const why = c.pickup ? "픽업수령" : c.freeShip ? "무료배송" : autoFree ? `${won(shipCost.freeMin)}원 이상 무료배송` : c.shipPaid ? "배송비 기입금" : "배송비 없음";
     // ⚠ 킵으로 이미 받은 금액이 있으면 빼고 「추가로 입금하실 금액」만 안내한다.
     //    킵 입금에는 배송비가 포함돼 있어 배송비를 또 받으면 안 된다 (5-19).
     const already = Math.max(0, Number(c.keepPaid) || 0);
@@ -5207,7 +5257,8 @@ function App() {
        ⚠ **`shipPaid` 때문에 면제된 경우에만** 되살린다. 픽업·무료배송·전체환불로 면제된 분은
           받은 돈에 배송비가 «없어서», 되살리면 배송비를 «더» 받게 된다(과잉 차단 · 6절 대조군).
        ⚠ 보낼 것이 없으면(`hasNewShipment` 거짓) 배송비 자체가 없다 — 그때도 되살리지 않는다. */
-    const feeByKeep = !!(already > 0 && fee === 0 && c.shipPaid && !c.pickup && !c.freeShip && !c.refundAll && hasNewShipment(n));
+    /* 279 — 자동 무배면 «되살리지 않는다»: 킵 때 낸 배송비는 위 `already` 에 들어 있어 나머지 금액에서 «깎인다»(= 배송비를 돌려받는 셈). */
+    const feeByKeep = !!(already > 0 && fee === 0 && c.shipPaid && !c.pickup && !c.freeShip && !c.refundAll && hasNewShipment(n) && !autoFree);
     const feeShown = feeByKeep ? shipFee : fee;
     let total;
     if (already > 0) {
@@ -5378,8 +5429,13 @@ function App() {
           const c = customers[o.nick] || EMPTY_CUST;
           const head = !firstOf[o.nick];
           firstOf[o.nick] = true;
+          /* 279 — 자동 무배 판정은 «마감 전» 주문(= 이 함수가 도는 시점의 `orders`)으로 한다. 마감되면 합계에서 빠진다. */
+          const autoFree = !noFee(c) && autoFreeOf(o.nick);
           const extra = head ? {
-            doneFee: noFee(c) ? 0 : shipFee,
+            doneFee: noFee(c) || autoFree ? 0 : shipFee,
+            ...(autoFree ? {
+              doneAuto: true
+            } : {}),
             donePaid: !!c.paid,
             doneCust: {
               paid: !!c.paid,
@@ -5685,6 +5741,9 @@ function App() {
     const paidList = nicks.filter(n => paidOf(n));
     const pickList = nicks.filter(n => cust(n).pickup);
     const freeList = nicks.filter(n => !cust(n).pickup && cust(n).freeShip);
+    /* 279 — 조건부 무료배송으로 배송비가 «빠진» 사람. 열린 차수는 지금 판정, 마감된 차수는 마감 때 박은 `doneAuto` 표식.
+       ⚠ 손으로 누른 무료배송(`freeList`)과 «따로» 센다 — 서버 요약본 열(free_ship_count)은 그대로 수동 무배만이다(SQL 불변). */
+    const autoFreeNicks = nicks.filter(n => !cust(n).pickup && !cust(n).freeShip && (autoFreeOf(n) || doneOrders.some(o => o.nick === n && o.doneAuto)));
     const feeList = nicks.filter(n => feeOfAll(n) > 0); // 배송비를 실제로 내는 사람 (전체)
     /* ⭐⭐ 안전장치 265 (2026-11-12 45차 · 📌 사장님) — 배송비·입금 상품매출의 입금 판정은 «주문 단위»다.
        🔴 전에는 «사람 단위»(`paidOf` = 출고된 주문이 하나라도 입금이면 그 사람 전부 입금)였다.
@@ -5876,6 +5935,7 @@ function App() {
       paidList,
       pickList,
       freeList,
+      autoFreeNicks,
       feeList,
       paidFeeList,
       unpaidFeeList,
@@ -5980,6 +6040,7 @@ function App() {
       paidList,
       pickList,
       freeList,
+      autoFreeNicks,
       feeList,
       refundOrders,
       refundAmt,
@@ -6041,7 +6102,7 @@ function App() {
           ⚠ 이 줄이 없으면 「상품 매출 + 배송비 = 총 매출」이 안 맞아 보인다. */
     ["[매출]", ""], ["상품 매출", goods, "⭐ 입금된 주문만 · 환불분 제외 (2026-08-12부터)"],
     // ⭐ 2026-08-26 23차 — 「N명」이 아니라 «출고 N건»이다. 2차 출고가 있으면 사람 수와 «다르다» (192)
-    ["배송비 수입", feeSum, `출고 ${paidFeeCount}건 × ${shipFee}원 (${paidFeeList.length}명 · 픽업 ${pickList.length}명 · 무료배송 ${freeList.length}명 · 전체환불 ${refundAllList.length}명 · 미입금 ${feeList.length - paidFeeList.length}명 제외)`], ["총 매출", goods + feeSum, "입금된 것만 — 미입금은 주문 무효로 본다"], [],
+    ["배송비 수입", feeSum, `출고 ${paidFeeCount}건 × ${shipFee}원 (${paidFeeList.length}명 · 픽업 ${pickList.length}명 · 무료배송 ${freeList.length}명${autoFreeNicks.length ? ` · 자동무배 ${autoFreeNicks.length}명` : ""} · 전체환불 ${refundAllList.length}명 · 미입금 ${feeList.length - paidFeeList.length}명 제외)`], ["총 매출", goods + feeSum, "입금된 것만 — 미입금은 주문 무효로 본다"], [],
     /* [배송 손익] 0-7 1단계 — 받은 배송비에서 택배사 운임을 뺀 것.
        ⚠ 운임은 음수로 적는다. 「수입 + 운임 = 손익」이 엑셀에서 눈으로 검산된다.
        ⚠ 운송장을 안 올리면 운임을 모른다. 0원으로 적으면 손익이 부풀려지므로 말로 알려준다. */
@@ -6126,7 +6187,7 @@ function App() {
       const rfAmt = rf.reduce((t, o) => t + o.price * o.qty, 0);
       const rs = c.refundAll ? `전체환불 ${won(rfAmt + shipFee)}` : rf.length ? `부분환불 ${won(rfAmt)}` : "";
       const lines = closingOrders.filter(o => o.nick === n).map(o => `${o.name}${o.qty > 1 ? ` ${o.qty}개` : ""}`).join(", ") + (rf.length ? `${closingOrders.some(o => o.nick === n) ? " / " : ""}[환불] ` + rf.map(o => `${o.name}${o.qty > 1 ? ` ${o.qty}개` : ""}`).join(", ") : "");
-      s3.push([n, c.name || "", c.phone || "", g, f, g + f, paidOf(n) ? "입금" : "미입금", rs, c.pickup ? "픽업수령" : c.freeShip ? "택배(무료)" : "택배", c.notified ? "안내" : "", closingOrders.filter(o => o.nick === n).length, qtyOf(n), lines, c.cashReceipt || "", c.memo || ""]);
+      s3.push([n, c.name || "", c.phone || "", g, f, g + f, paidOf(n) ? "입금" : "미입금", rs, c.pickup ? "픽업수령" : c.freeShip ? "택배(무료)" : autoFreeNicks.includes(n) ? "택배(자동무배)" : "택배", c.notified ? "안내" : "", closingOrders.filter(o => o.nick === n).length, qtyOf(n), lines, c.cashReceipt || "", c.memo || ""]);
     });
     s3.push(["합계", "", "", goods, feeSum, total, `입금 ${paidList.length} / 미입금 ${nicks.length - paidList.length}`, refundOrders.length ? `환불 ${won(refundAmt + refundAllList.length * shipFee)}` : "", "", "", orderCount, totalQty, "", "", ""]);
     const ws3 = XLSX.utils.aoa_to_sheet(s3);
@@ -12375,7 +12436,7 @@ function App() {
       className: "acctcard"
     }, /*#__PURE__*/React.createElement("div", {
       className: "acctcaption"
-    }, "배송 손익"), arow("배송비 수입", closing.feeSum, `출고 ${closing.paidFeeCount}건 × ${won(shipFee)}원 (${closing.paidFeeList.length}명 · 픽업 ${closing.pickList.length}명 · 무료배송 ${closing.freeList.length}명 · 미입금 ${closing.unpaidFeeList.length}명 제외)`), arow("롯데 운임", -closing.lotteCost, cNote(closing.lotteCount, closing.lotteBilled, shipCost.lotte)), arow("CJ 운임", -closing.cjCost, cNote(closing.cjCount, closing.cjBilled, shipCost.cj)), arow("위탁 운임", -closing.consignCost, closing.consignCount ? `${closing.consignCount}건 × ${won(shipCost.consign)}원 (택배사 무관)` : "0건"), closing.freeRows > 0 && arow("배송비 없이 나감", -closing.freeCost, `${closing.freeRows}건 — 무료배송·배송비 미청구분 (위 운임에 «이미» 들어 있습니다 · 또 빼지 않습니다)`), arow("배송 손익", closing.shipProfit, sWarn, "anet")), /*#__PURE__*/React.createElement("div", {
+    }, "배송 손익"), arow("배송비 수입", closing.feeSum, `출고 ${closing.paidFeeCount}건 × ${won(shipFee)}원 (${closing.paidFeeList.length}명 · 픽업 ${closing.pickList.length}명 · 무료배송 ${closing.freeList.length}명${closing.autoFreeNicks.length ? ` · 자동무배 ${closing.autoFreeNicks.length}명` : ""} · 미입금 ${closing.unpaidFeeList.length}명 제외)`), arow("롯데 운임", -closing.lotteCost, cNote(closing.lotteCount, closing.lotteBilled, shipCost.lotte)), arow("CJ 운임", -closing.cjCost, cNote(closing.cjCount, closing.cjBilled, shipCost.cj)), arow("위탁 운임", -closing.consignCost, closing.consignCount ? `${closing.consignCount}건 × ${won(shipCost.consign)}원 (택배사 무관)` : "0건"), closing.freeRows > 0 && arow("배송비 없이 나감", -closing.freeCost, `${closing.freeRows}건 — 무료배송·배송비 미청구분 (위 운임에 «이미» 들어 있습니다 · 또 빼지 않습니다)`), arow("배송 손익", closing.shipProfit, sWarn, "anet")), /*#__PURE__*/React.createElement("div", {
       className: "acctcard"
     }, /*#__PURE__*/React.createElement("div", {
       className: "acctcaption"
@@ -13643,7 +13704,9 @@ function App() {
     type: "number",
     value: shipFee,
     onChange: e => setShipFee(parseInt(e.target.value, 10) || 0)
-  }), "원")), nickList.length === 0 && /*#__PURE__*/React.createElement("div", {
+  }), "원", freeRuleOn && /*#__PURE__*/React.createElement("span", {
+    className: "autofreenote"
+  }, "· 🚚 ", won(shipCost.freeMin), "원 이상 무료배송 적용 중"))), nickList.length === 0 && /*#__PURE__*/React.createElement("div", {
     className: "card"
   }, /*#__PURE__*/React.createElement("div", {
     className: "empty"
@@ -13686,7 +13749,10 @@ function App() {
       className: "pickupbadge"
     }, "🏠 픽업수령 · 택배 제외"), !c.pickup && c.freeShip && /*#__PURE__*/React.createElement("span", {
       className: "freebadge"
-    }, "🚚 무료배송 · 배송비 0원"), (c.name || "").trim() && /*#__PURE__*/React.createElement("span", {
+    }, "🚚 무료배송 · 배송비 0원"), !c.pickup && !c.freeShip && !c.refundAll && autoFreeOf(n) && /*#__PURE__*/React.createElement("span", {
+      className: "freebadge autofreebadge",
+      title: "설정의 「조건부 무료배송」으로 배송비가 자동으로 빠졌습니다"
+    }, "🚚 ", won(shipCost.freeMin), "원 이상 자동 무배 · 배송비 0원"), (c.name || "").trim() && /*#__PURE__*/React.createElement("span", {
       className: "shipname"
     }, "배송지 이름 : ", c.name.trim()), c.paid && !c.pickup && (!c.addr || !c.phone) && /*#__PURE__*/React.createElement("span", {
       className: "warnbadge"
@@ -14889,6 +14955,37 @@ function App() {
       marginTop: 10
     }
   }, "· 읽기만 합니다 — 이 화면으로 방송 내용이 ", /*#__PURE__*/React.createElement("b", null, "바뀌지 않습니다."), /*#__PURE__*/React.createElement("br", null), "· 열려 있는 날짜는 ", /*#__PURE__*/React.createElement("b", null, "그대로입니다"), " — 이 화면은 날짜를 옮기지 않습니다.", /*#__PURE__*/React.createElement("br", null), "· ⚠ 연락처·주소는 ", /*#__PURE__*/React.createElement("b", null, "「보기」를 눌러야"), " 나옵니다. 남에게 보이지 않게 조심하세요."))), /*#__PURE__*/React.createElement("div", {
+    className: "card freepolicy"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "cardtitle"
+  }, "조건부 무료배송 ", /*#__PURE__*/React.createElement("span", {
+    className: "sub"
+  }, "상품금액이 기준 이상이면 배송비를 자동으로 뺍니다")), /*#__PURE__*/React.createElement("div", {
+    className: "rowbetween",
+    style: {
+      alignItems: "center",
+      gap: 10,
+      flexWrap: "wrap"
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    className: "btn autofreetoggle" + (shipCost.freeOn ? " on" : ""),
+    onClick: toggleFreeRule
+  }, shipCost.freeOn ? "🟢 켜짐 — 누르면 끕니다" : "⚪ 꺼짐 — 누르면 켭니다"), /*#__PURE__*/React.createElement("span", null, "상품금액 ", /*#__PURE__*/React.createElement("input", {
+    className: "in autofreemin feesmall",
+    type: "number",
+    min: "0",
+    step: "1000",
+    value: freeMinShown,
+    onChange: e => setShipCost(v => ({
+      ...v,
+      freeMin: Math.max(0, Math.floor(Number(e.target.value) || 0))
+    }))
+  }), " 원 이상")), /*#__PURE__*/React.createElement("div", {
+    className: "hint",
+    style: {
+      marginTop: 8
+    }
+  }, "· ", /*#__PURE__*/React.createElement("b", null, "한 번 켜 두면 계속 유지"), "됩니다(주문마다 누를 필요 없음). 정산 카드에 「자동 무배」 배지가 따로 뜹니다.", /*#__PURE__*/React.createElement("br", null), "· 기준은 ", /*#__PURE__*/React.createElement("b", null, "그 차수의 상품금액 합계(쿠폰 할인 뒤)"), " 입니다. 킵으로 이미 받은 상품도 합계에 들어갑니다. 같은 날 2차 주문은 2차 합계로 다시 판정합니다.", /*#__PURE__*/React.createElement("br", null), "· 켜거나 기준 금액을 바꾸면 ", /*#__PURE__*/React.createElement("b", null, "이미 담긴 주문의 배송비도 바로 바뀝니다"), "(켜는 순간 되돌리기 기록이 남습니다). 이미 마감(출고완료)된 차수는 그때 값 그대로입니다.", /*#__PURE__*/React.createElement("br", null), "· 이 설정은 ", /*#__PURE__*/React.createElement("b", null, "그날 자료에 함께 저장"), "됩니다. 지난 방송은 그날 규칙 그대로 남습니다.")), /*#__PURE__*/React.createElement("div", {
     className: "card"
   }, /*#__PURE__*/React.createElement("div", {
     className: "cardtitle"
@@ -15116,7 +15213,15 @@ function App() {
   }, /*#__PURE__*/React.createElement("button", {
     className: "btn sm ghost",
     disabled: shipCost.lotte === SHIP_COST_DEFAULT.lotte && shipCost.cj === SHIP_COST_DEFAULT.cj && shipCost.consign === SHIP_COST_DEFAULT.consign,
-    onClick: () => setShipCost(SHIP_COST_DEFAULT)
+    onClick: () => setShipCost(v => ({
+      ...SHIP_COST_DEFAULT,
+      ...(v.freeOn !== undefined ? {
+        freeOn: v.freeOn
+      } : {}),
+      ...(v.freeMin != null ? {
+        freeMin: v.freeMin
+      } : {})
+    }))
   }, "기본값")), /*#__PURE__*/React.createElement("div", {
     className: "hint",
     style: {
@@ -15729,6 +15834,10 @@ const CSS = `
 .card.paidcard { border-color: #b6e2d3; background: #f4fbf8; }
 .card.freecard { border-color: #a9c9f0; background: #f2f7fd; }
 .chip.free.on { background: #1d6fd6; border-color: #1d6fd6; color: #fff; }
+.freebadge.autofreebadge { color: #0b6b3a; background: #e3f6ea; border-color: #9bd3b0; }
+.autofreenote { margin-left: 6px; color: #0b6b3a; font-weight: 700; }
+.btn.autofreetoggle { font-weight: 700; }
+.btn.autofreetoggle.on { background: #e3f6ea; border-color: #9bd3b0; color: #0b6b3a; }
 .freebadge { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; color: #14508f; background: #e4eefb; border: 1px solid #a9c9f0; white-space: nowrap; }
 .chip.pickup.on { background: #7c3aed; border-color: #7c3aed; color: #fff; }
 /* 픽업수령 카드 · 배지 (택배 출고 대상에서 제외됨) */
