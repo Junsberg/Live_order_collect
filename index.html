@@ -13752,7 +13752,7 @@ function App() {
     }, "🚚 무료배송 · 배송비 0원"), !c.pickup && !c.freeShip && !c.refundAll && autoFreeOf(n) && /*#__PURE__*/React.createElement("span", {
       className: "freebadge autofreebadge",
       title: "설정의 「조건부 무료배송」으로 배송비가 자동으로 빠졌습니다"
-    }, "🚚 ", won(shipCost.freeMin), "원 이상 자동 무배 · 배송비 0원"), (c.name || "").trim() && /*#__PURE__*/React.createElement("span", {
+    }, "🚚 ", won(shipCost.freeMin), "원 이상 무료배송"), (c.name || "").trim() && /*#__PURE__*/React.createElement("span", {
       className: "shipname"
     }, "배송지 이름 : ", c.name.trim()), c.paid && !c.pickup && (!c.addr || !c.phone) && /*#__PURE__*/React.createElement("span", {
       className: "warnbadge"
