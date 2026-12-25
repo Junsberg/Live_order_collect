@@ -3209,6 +3209,42 @@ function App() {
     }));
     showToast(`🔒 「${o.nick}」 ${o.name} — 다시 출고완료로 되돌렸습니다`);
   };
+
+  /* ⭐⭐ 안전장치 280 (Fable 점검 ① · 📌 사장님 결정) — 「켜 두면 계속 유지」.
+     🔴 지난 날짜(정책 칸이 «없는» 자료)를 열면 화면의 shipCost 가 그 자료 것으로 바뀌어 켜짐이 사라진다 →
+        그 상태로 「빈 방송으로 시작」하면 새 방송이 꺼진 채 시작한다(5만원 이상 손님에게 배송비가 붙어 나간다).
+     ⭐ 이 PC 에 «마지막으로 정한 설정»(켜기·끄기·기준 금액을 만진 것)을 기억해 두었다가 새 방송을 시작할 때 채우고 알린다.
+        ⚠ 지난 날짜를 열 때는 건드리지 않는다 — 그날 금액이 바뀐다(옛 날짜는 «꺼짐» 그대로).
+        ⚠ 이 PC 에 기억이 없으면(새 PC·처음) 채우지 못한다 — 새 방송 시작 안내에 「설정에서 확인」을 적는다. */
+  const freePolicyRef = useRef(null);
+  const freePolicyLoaded = useRef(false);
+  useEffect(() => {
+    (async () => {
+      try {
+        const d = await loadJson("saja:freepolicy", null);
+        if (d && typeof d.freeOn === "boolean" && freePolicyRef.current == null) {
+          const m = Math.floor(Number(d.freeMin));
+          freePolicyRef.current = {
+            freeOn: d.freeOn,
+            freeMin: Number.isFinite(m) && m >= 0 ? m : FREE_MIN_DEFAULT
+          };
+        }
+      } catch (e) {/* 없으면 기억 없음 */}
+      freePolicyLoaded.current = true;
+    })();
+  }, []);
+  const rememberFreePolicy = (freeOn, freeMin) => {
+    freePolicyRef.current = {
+      freeOn: !!freeOn,
+      freeMin: Math.max(0, Math.floor(Number(freeMin) || 0))
+    };
+    saveKey("saja:freepolicy", JSON.stringify(freePolicyRef.current), "조건부 무료배송 설정(이 PC)");
+  };
+  /* 기억이 «없을 때만» 지금 화면(오늘 자료)에서 처음 배운다 — 켜 둔 채 이 기능을 배포받은 PC 를 위해. */
+  useEffect(() => {
+    if (!freePolicyLoaded.current || freePolicyRef.current != null) return;
+    if (shipCost && typeof shipCost.freeOn === "boolean") rememberFreePolicy(shipCost.freeOn, shipCost.freeMin != null ? shipCost.freeMin : FREE_MIN_DEFAULT);
+  }, [shipCost]);
   const emptyStartFresh = () => {
     // 이 날짜를 빈 방송으로 시작
     takeSnap("날짜 변경 · 빈 방송으로 시작 직전");
@@ -3224,7 +3260,16 @@ function App() {
     setSrvConflict(null);
     openSaveGate(bdate);
     setSrvState("idle"); // 안전장치 222 — 「골랐다」 = 게이트를 연다
-    showToast(`✓ ${bdate} 을(를) 새 방송으로 시작합니다`);
+    const fp = freePolicyRef.current;
+    if (fp) {
+      // 280 — 이 PC 의 마지막 설정을 새 방송에 채운다
+      setShipCost(v => ({
+        ...v,
+        freeOn: fp.freeOn,
+        freeMin: fp.freeMin
+      }));
+      showToast(`✓ ${bdate} 을(를) 새 방송으로 시작합니다 · 조건부 무료배송 ${fp.freeOn ? `켜짐 (${won(fp.freeMin)}원 이상)` : "꺼짐"}`);
+    } else showToast(`✓ ${bdate} 을(를) 새 방송으로 시작합니다 · 조건부 무료배송은 ⚙️ 설정에서 확인해 주세요`);
   };
   /* ⚠⚠ 「지금 화면 내용을 이 날짜로 올리기」 — 3단 잠금 (2026-07-29 3차)
      이것은 「옮기기」가 아니라 「복사」다. 앞 날짜 서버 데이터는 그대로 남는다.
@@ -4103,17 +4148,19 @@ function App() {
       freeOn: next,
       freeMin: min
     })); // 켜는 순간 기준 금액도 «같이» 저장한다
+    rememberFreePolicy(next, min); // 280 — 이 PC 의 «마지막 설정»
     showToast(next ? `✓ 조건부 무료배송 켬 — 상품금액 ${won(min)}원 이상은 배송비 0원 (이미 담긴 주문에도 바로 적용됩니다)` : "✓ 조건부 무료배송 끔 — 배송비가 다시 붙습니다");
   };
   // 배송비를 실제로 내는 사람 수
   /* ⚠ 상단바 배송비도 「진짜 새 발송」 기준이다 (2026-07-31 5차).
         잠금해제로 되돌린 주문(wasDone)만 열려 있으면 택배가 또 나가지 않으므로 배송비도 없다.
         여기를 빼먹으면 정산·결산은 맞는데 상단바만 배송비가 더 잡혀 더 헷갈린다. */
-  const shipPayNickCount = useMemo(() => new Set(activeOrders.filter(o => !noFee(customers[o.nick]) && feeOf(o.nick) > 0).map(o => o.nick)).size, [activeOrders, customers, orders, shipFee]);
+  const shipPayNickCount = useMemo(() => new Set(activeOrders.filter(o => !noFee(customers[o.nick]) && feeOf(o.nick) > 0).map(o => o.nick)).size, [activeOrders, customers, orders, shipFee, shipCost] // ⭐ 280 — 무배 설정이 바뀌면 «바로» 다시 센다(전엔 shipCost 가 없어 다음 칩을 누를 때까지 옛 값이었다)
+  );
   const paidShipPayNickCount = useMemo(() => new Set(activeOrders.filter(o => {
     const c = customers[o.nick];
     return c && c.paid && !noFee(c) && feeOf(o.nick) > 0;
-  }).map(o => o.nick)).size, [activeOrders, customers]);
+  }).map(o => o.nick)).size, [activeOrders, customers, orders, shipFee, shipCost]);
   // ⚠ 마감된 차수도 오늘의 매출이다. 현재 차수 금액에 더해 상단바·결산이 하루 전체를 보이게 한다.
   const totalWithShip = totalSales + shipPayNickCount * shipFee + doneSales + doneFees;
   const paidWithShip = paidSales + paidShipPayNickCount * shipFee + donePaidSales + donePaidFees;
@@ -5024,7 +5071,12 @@ function App() {
     const hasRef = (list || []).some(o => o.keepPaidRef);
     if (!hasRef) return keepGot(c, sum, nick); // 📌 옛 킵 — 사장님 결정 (다)
     const fresh = (list || []).filter(o => !o.keepPaidRef).reduce((a, o) => a + (Number(o.price) || 0) * (Number(o.qty) || 0), 0);
-    return Math.max(0, keepGot(c, fresh, nick));
+    /* ⭐⭐ 안전장치 280 (Fable 점검 ② · 📌 사장님 결정 (나)) — 이미 «낸 배송비»가 있는데 이제 자동 무배면,
+       정산서는 그 배송비를 «돌려받는 셈»으로 나머지를 안내한다(feeByKeep 를 되살리지 않는다 · 279).
+       받은 돈 기록·확인 카드도 «같은 금액»이어야 한다 — 안 그러면 정산서 26,000 · 카드 30,000 · 기록 64,000(실제 60,000).
+       ⚠ 배송비를 «실제로 낸» 손님(shipPaid)만 · 그리고 금액은 정산서와 같은 shipFee. 배송비 없이 받은 킵(shipPaid 거짓)은 깎지 않는다. */
+    const credit = nick && c && c.shipPaid && autoFreeOf(nick) && !c.pickup && !c.freeShip && !c.refundAll ? shipFee : 0;
+    return Math.max(0, keepGot(c, fresh, nick) - credit);
   };
   /* ⭐⭐ 안전장치 271 (Fable 점검 ③) — 확인 카드(5-31·263·266)의 금액은 «지금 주문»에서 다시 계산한다.
      🔴 전에는 카드를 띄울 때 금액을 굳혔다. 카드를 둔 채 상품을 더 담고 「받았습니다」를 누르면
@@ -5466,8 +5518,9 @@ function App() {
             doneFee,
             donePaid,
             doneCust,
+            doneAuto,
             ...rest
-          } = o;
+          } = o; // ⭐ 280 — 자동무배 표식도 같이 뗀다(2043 의 다른 해제 길과 같게)
           return rest;
         }
         return o;
@@ -13777,8 +13830,8 @@ function App() {
             paid: true,
             keepPaid: (Number(c.keepPaid) || 0) + got,
             keepPaidLast: got,
-            shipPaid: true
-          });
+            shipPaid: c.shipPaid || !autoFreeOf(n)
+          }); // ⭐ 280 — 자동 무배로 «배송비 없이» 받았으면 「배송비 기입금」 표식을 박지 않는다
           /* ⭐⭐ 안전장치 209 — 그 «금액 계산에 들어간 줄»에 표식을 박는다.
                 `got` 은 `sum`(= list 의 합계)으로 정해졌으므로 대상은 «그 list» 다. */
           markKeepPaidRef(list);
@@ -13927,7 +13980,7 @@ function App() {
         className: "rptitle"
       }, "⚠ 「", n, "」 은 입금 표시가 있는데 추가분 ", won(ka.got), "원이 받은 돈에 없습니다"), /*#__PURE__*/React.createElement("div", {
         className: "sub"
-      }, "지금 받은 돈 기록은 ", won(ka.had), "원입니다. 새로 담은 추가분을 받으셨으면 기록해 둘까요?", /*#__PURE__*/React.createElement("br", null), "추가분 상품 ", won(ka.goods), ka.fee > 0 ? ` + 배송비 ${won(ka.fee)}` : "", " = ", /*#__PURE__*/React.createElement("b", null, won(ka.got), "원"), " ", "→ 기록 후 ", won(ka.had + ka.got), "원")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+      }, "지금 받은 돈 기록은 ", won(ka.had), "원입니다. 새로 담은 추가분을 받으셨으면 기록해 둘까요?", /*#__PURE__*/React.createElement("br", null), "추가분 상품 ", won(ka.goods), ka.fee > 0 ? ` + 배송비 ${won(ka.fee)}` : ka.fee < 0 ? ` − 이미 낸 배송비 ${won(-ka.fee)}(무료배송이라 돌려받는 셈)` : "", " = ", /*#__PURE__*/React.createElement("b", null, won(ka.got), "원"), " ", "→ 기록 후 ", won(ka.had + ka.got), "원")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
         className: "rptitle"
       }, "⚠ 「", n, "」 은 입금 표시가 있는데 킵 입금액이 0원입니다"), /*#__PURE__*/React.createElement("div", {
         className: "sub"
@@ -13942,8 +13995,8 @@ function App() {
             paid: true,
             keepPaid: (Number(c.keepPaid) || 0) + ka.got,
             keepPaidLast: ka.got,
-            shipPaid: true
-          });
+            shipPaid: c.shipPaid || !autoFreeOf(n)
+          }); // ⭐ 280 — 입금 칩과 같은 규칙
           /* ⭐⭐ 안전장치 209 — 입금 칩과 «같은 규칙». 판정을 두 곳에 두지 않는다. */
           markKeepPaidRef(list);
           setKeepAsk(null);
@@ -14976,10 +15029,14 @@ function App() {
     min: "0",
     step: "1000",
     value: freeMinShown,
-    onChange: e => setShipCost(v => ({
-      ...v,
-      freeMin: Math.max(0, Math.floor(Number(e.target.value) || 0))
-    }))
+    onChange: e => {
+      const m = Math.max(0, Math.floor(Number(e.target.value) || 0));
+      setShipCost(v => ({
+        ...v,
+        freeMin: m
+      }));
+      rememberFreePolicy(!!shipCost.freeOn, m);
+    }
   }), " 원 이상")), /*#__PURE__*/React.createElement("div", {
     className: "hint",
     style: {
