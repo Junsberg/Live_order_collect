@@ -787,6 +787,18 @@ const PHONE_MAX_DIGITS = 11;
 const CONSIGN_BOX_UNIT = 15;
 const trimLead = v => String(v == null ? "" : v).replace(/^\s+/, "");
 // 연락처 입력값 정리. { value: 저장할 값, over: 자리수 초과로 «거부»했는가, paste: 한 번에 여러 글자가 들어왔는가 }
+/* ⭐ 안전장치 281 (Fable 2차 점검 ⑥) — 「한 글자 더 침」인지는 «글자»로 가른다(자릿수 차이로 가르지 않는다).
+   🔴 전에는 `d - pd > 1`(숫자 자릿수 차이)이라, 11자리 번호 «위에» 12자리 번호를 통째로 붙여넣으면 차이가 1 이라
+      「한 글자 더 침」으로 오판해 «알림 없이» 옛 번호가 남았다(단골에서 불러온 번호 위에 안심번호를 붙인 경우).
+   ⭐ 한 글자 «끼워 넣은» 것만 타이핑이다(맨 끝이든 중간이든). 나머지(통째 교체·여러 글자)는 붙여넣기다. */
+const isSingleInsert = (raw, prev) => {
+  const a = String(raw == null ? "" : raw),
+    b = String(prev == null ? "" : prev);
+  if (a.length !== b.length + 1) return false;
+  let i = 0;
+  while (i < b.length && a[i] === b[i]) i++;
+  return a.slice(i + 1) === b.slice(i);
+};
 const cleanPhoneInput = (raw, prev) => {
   const v = String(raw == null ? "" : raw).replace(/[^0-9-]/g, "").replace(/^-+/, "");
   const d = v.replace(/\D/g, "").length;
@@ -794,7 +806,7 @@ const cleanPhoneInput = (raw, prev) => {
   if (d > PHONE_MAX_DIGITS && d > pd) return {
     value: String(prev == null ? "" : prev),
     over: true,
-    paste: d - pd > 1
+    paste: !isSingleInsert(raw, prev)
   };
   return {
     value: v,
@@ -6764,7 +6776,9 @@ function App() {
     /* ⚠⚠ 날짜가 바뀌면 그 스냅샷은 «지금 보던 날짜»의 되돌리기 목록에 남는다
           (`takeSnap` 은 bdate 로 묶는다 · 「백업에서 불러오기」와 같은 함정).
           «어느 날짜에 남았는지»를 반드시 알려준다 — 안 알리면 사장님이 못 찾으신다. */
-    showToast(`✓ 「${name || "파일"}」 불러왔습니다 (${d.bdate || ""})` + (hasAny ? ` — ↩ 되돌리기는 ${from} 에 남았습니다` : ""));
+    showToast(`✓ 「${name || "파일"}」 불러왔습니다 (${d.bdate || ""})` + (hasAny ? ` — ↩ 되돌리기는 ${from} 에 남았습니다` : "")
+    /* ⭐ 안전장치 281 (Fable 2차 점검 ③) — 날짜가 «바뀌면» 서버가 그 날짜의 자료를 돌려줄 수 있다.
+       🔴 전에는 「불러왔습니다」 하나뿐이라, 서버에 그 날짜가 있을 때 화면이 «파일이 아닌 서버 내용»인데도 파일을 읽은 줄 알았다. */ + (to !== from ? ` — ⚠ 날짜가 ${to} 로 바뀌었습니다. 서버에 ${to} 자료가 있으면 파일 대신 서버 내용이 화면에 뜹니다` : ""));
   };
 
   // 엑셀 불러오기 — 앱이 저장한 파일(_appdata 숨김 시트) 복원
@@ -7087,7 +7101,16 @@ function App() {
     for (let c = col.trk + 1; c <= ref.e.c; c++) {
       if (!headCells[c]) moreCols.push(c);else break;
     }
-    const digitsOf = x => String(x == null ? "" : x).replace(/\D/g, "");
+    /* ⭐ 안전장치 281 (Fable 2차 점검 ④) — 전화번호는 «같은 모양»으로 맞춰 견준다.
+       🔴 전에는 숫자만 남겨 «글자 그대로» 견줬다 — 위탁처 파일이 연락처를 엑셀 «숫자»로 저장하면 앞자리 0 이 빠져(1010000001)
+          · `+82 10-…`(821010000001) 이면 전부 「우리 방송분 아님」으로 «조용히» 건너뛰었다(운송장이 안 붙고 이유가 「남의 주문」으로 안내됨).
+       ⚠ 양쪽(앱 고객 · 파일)에 «같은 함수»를 쓴다 — 한쪽만 고치면 안 맞는다. 이름까지 맞아야 반영하는 규칙은 그대로다. */
+    const digitsOf = x => {
+      let d = String(x == null ? "" : x).replace(/\D/g, "");
+      if (/^82/.test(d) && d.length >= 11) d = d.slice(2); // +82 10-… / 82 010-…
+      if (/^1\d{8,9}$/.test(d)) d = "0" + d; // 엑셀 숫자 — 앞자리 0 이 빠진 휴대폰/지역번호
+      return d;
+    };
     // 돌려받은 출고서용 — 전화번호(숫자) → 앱 고객 닉네임들
     const byPhone = {};
     if (col.ord < 0) Object.keys(customers).forEach(n => {
@@ -7101,12 +7124,13 @@ function App() {
       badLen = [],
       extraBoxes = [],
       ambiguous = [];
-    const boxTally = {}; // 닉네임 → { qty, boxes } (박스 수 대조용 · 안전장치 277)
+    const boxTally = {}; // 닉네임 → { qty, nums:Set, bad } (박스 수 대조용 · 안전장치 277 · 281: 박스 = «서로 다른 송장 번호» 수)
     let skipped = 0;
     for (let r = headRow + 1; r <= ref.e.r; r++) {
       const rcvName = clean(V(r, col.rcv));
       let nick = "",
-        c = null;
+        c = null,
+        extraHandled = false;
       if (col.ord >= 0) {
         const raw = clean(V(r, col.ord));
         if (!raw || isXlErr(raw)) continue;
@@ -7196,13 +7220,18 @@ function App() {
         map[nick].tracking = tracking;
         map[nick].carrier = "CJ대한통운";
       } else if (tracking && map[nick].tracking !== tracking) {
-        if (!dup.some(x => x.nick === nick)) dup.push({
+        /* ⭐ 안전장치 281 (Fable 2차 점검 ⑤) — 같은 사람이 «세로»로 두 줄(다른 번호)이면 둘째 번호를 «버리지 않는다».
+           🔴 전에는 「운송장이 2개 이상 — 앞의 것만 반영」으로 버리면서, 박스 수 대조는 줄마다 세어 「모두 일치」라고 했다
+              → 둘째 박스의 위탁 운임이 안 잡히는데 대조는 «맞다»고 해서 놓치기 쉬웠다.
+           ⭐ 가로로 이어 쓴 추가 박스와 «같은 취급» — 첫 번호가 붙은 줄(map[nick])을 머리로 추가 박스를 만든다(안전장치 275). */
+        extraBoxes.push({
           nick,
-          kept: map[nick].tracking,
-          dropped: tracking
+          first: map[nick].tracking,
+          nums: [tracking, ...extra]
         });
+        extraHandled = true;
       }
-      if (extra.length) extraBoxes.push({
+      if (extra.length && !extraHandled) extraBoxes.push({
         nick,
         first: tracking,
         nums: extra
@@ -7210,12 +7239,13 @@ function App() {
       if (col.qty >= 0) {
         const bt = boxTally[nick] || (boxTally[nick] = {
           qty: 0,
-          boxes: 0,
+          nums: new Set(),
           bad: false
         });
         const qn = Number(String(V(r, col.qty)).replace(/[^\d.]/g, ""));
         if (Number.isFinite(qn) && qn > 0) bt.qty += qn;else bt.bad = true;
-        bt.boxes += (tracking ? 1 : 0) + extra.length;
+        if (tracking) bt.nums.add(tracking);
+        extra.forEach(x => bt.nums.add(x));
       }
     }
     /* ⭐ 안전장치 277 — 박스 수 대조: 필요한 박스(주문수량 ÷ 15) 와 파일의 송장 개수를 «고객별»로 견준다.
@@ -7223,7 +7253,7 @@ function App() {
        ⚠ 송장이 «하나도» 없는 파일(= 요청서)은 대조하지 않는다 — 송장이 없는 게 정상이라 경고가 쏟아진다. */
     let boxCheck = null;
     const bnicks = Object.keys(boxTally);
-    if (bnicks.length && bnicks.some(n => boxTally[n].boxes > 0)) {
+    if (bnicks.length && bnicks.some(n => boxTally[n].nums.size > 0)) {
       const bad = [];
       bnicks.forEach(n => {
         const t = boxTally[n];
@@ -7235,9 +7265,9 @@ function App() {
           return;
         }
         const need = t.qty / CONSIGN_BOX_UNIT;
-        if (need !== t.boxes) bad.push({
+        if (need !== t.nums.size) bad.push({
           nick: n,
-          why: `수량 ${t.qty} → 박스 ${need}개 필요 · 송장 ${t.boxes ? t.boxes + "개" : "없음"}`
+          why: `수량 ${t.qty} → 박스 ${need}개 필요 · 송장 ${t.nums.size ? t.nums.size + "개" : "없음"}`
         });
       });
       boxCheck = {
@@ -10042,6 +10072,33 @@ function App() {
   };
   const [carryRetry, setCarryRetry] = useState(0);
   const carryWarned = useRef(new Set());
+  /* ⭐⭐ 안전장치 281 (Fable 2차 점검 ① · 📌 사장님 결정) — 이월·불러오기 «직전»에 서버 킵을 «다시» 읽는다.
+     🔴 킵은 앱을 «켤 때 한 번만» 서버에서 읽는다(폴링도 킵은 안 읽는다). 켜 둔 기기는 그 사이 다른 기기가 지운 킵을
+        모른 채 «낡은 목록»으로 자동 이월·불러오기를 한다 → 지운 킵 줄이 잠긴 채 오늘 방송으로 따라오고
+        손님 칸이 「받은 돈 · 배송비 입금함」이 되어 서버에도 저장된다(재현함 · 환불·취소로 지운 킵이 「이미 받음」이 되면 덜 청구된다).
+        242(켤 때 합치기) · 244(저장 때 되살리기)는 «킵 목록»을 막았지만 «오늘 방송으로 새는 길»은 열려 있었다.
+     ⭐ 가르는 기준은 242 와 «같다» — 이 기기가 서버에서 «본 적 있는» 손님이 이제 서버에 «없으면» 남이 지운 것이다.
+        · 본 적 «없는» 손님(이 기기에서 새로 건 킵)은 막지 않는다 · 표식이 «없거나 못 읽음» → 모른다 → 가져오지 않는다(결정 「가」).
+     ⚠ 서버를 못 읽으면 «가져오지 않는다»(243 과 같은 방향 · 자동 이월은 5초 뒤 다시 묻는다). 서버를 안 쓰는 모드는 로컬이 기준이다.
+     ⚠ 판정을 새로 만들지 않는다 — `load_keeps`(= 킵 목록을 읽는 그 함수)와 242 의 `keepSeenRef` 를 그대로 쓴다. */
+  const serverKeepCheck = async cand => {
+    if (!serverOn()) return {
+      ok: true,
+      gone: []
+    };
+    const r = await keepsRpc("load_keeps");
+    if (!r.ok) return {
+      ok: false
+    };
+    const onSrv = new Set((r.list || []).map(x => x.nick));
+    const seen = Array.isArray(keepSeenRef.current) ? new Set(keepSeenRef.current) : null;
+    const gone = [...new Set(cand.filter(o => !onSrv.has(o.nick) && (!seen || seen.has(o.nick))).map(o => o.nick))];
+    return {
+      ok: true,
+      gone,
+      r
+    };
+  };
   useEffect(() => {
     if (!keepsLoaded.current || !loaded) return;
     if (bdate !== today) return;
@@ -10054,8 +10111,27 @@ function App() {
       /* ⭐⭐ 안전장치 204 — 「불러오기」 버튼과 «같은 판정»을 쓴다.
             여기를 빼먹으면 「손님이 새로 주문해서 따라온 킵」만 안 잠기는 구멍이 된다.
          ⭐⭐ 안전장치 208 (26차) — 이 날짜에서 «일부러 지운» 킵은 다시 가져오지 않는다. */
-      const cand = (keeps.orders || []).filter(o => mine.has(o.nick) && !have.has(o.id) && !keepDropped.current.has(o.id));
+      let cand = (keeps.orders || []).filter(o => mine.has(o.nick) && !have.has(o.id) && !keepDropped.current.has(o.id));
       if (!cand.length) return;
+      /* ⭐⭐ 안전장치 281 — 서버에서 «남이 지운» 킵은 이월하지 않는다(위 serverKeepCheck 주석). */
+      const kc = await serverKeepCheck(cand);
+      if (dead) return;
+      if (!kc.ok) {
+        if (serverOn()) setTimeout(() => {
+          if (!dead) setCarryRetry(n => n + 1);
+        }, 5000);
+        return;
+      }
+      if (kc.gone.length) {
+        const fresh0 = kc.gone.filter(nk => !carryWarned.current.has("gone:" + nk));
+        if (fresh0.length) {
+          fresh0.forEach(nk => carryWarned.current.add("gone:" + nk));
+          showToast(`⚠ 「${fresh0.join(", ")}」 킵은 다른 기기에서 지워져 이월하지 않았습니다 — 필요하면 다시 킵을 걸어 주세요`);
+        }
+        if (keepSrvOk.current) adoptServerKeeps(kc.r); // 이 기기의 낡은 킵 목록도 서버 기준으로 맞춘다
+        cand = cand.filter(o => !kc.gone.includes(o.nick));
+        if (!cand.length) return;
+      }
       /* ⭐⭐ 안전장치 243 — «다른 날짜에서 이미 출고완료»된 줄은 가져오지 않는다.
          🔴 2026-09-10 — 09-08 에 출고한 「사남매맘」 7건(70,700원)이 킵 목록에 «되살아나» 오늘로 딸려왔다.
             242 가 «되살아나는 길»을 막지만, 어떤 길로든 목록에 들어온 출고 줄은 여기서 한 번 더 막는다.
@@ -10302,7 +10378,20 @@ function App() {
     keepLoadBusy.current = true;
     try {
       const exist = new Set(orders.map(o => o.id));
-      const cand = keepPending.filter(o => !exist.has(o.id));
+      let cand = keepPending.filter(o => !exist.has(o.id));
+      /* ⭐⭐ 안전장치 281 — 서버에서 «남이 지운» 킵은 불러오지 않는다(자동 이월과 «같은» serverKeepCheck).
+         ⚠ 서버 확인이 스냅샷보다 먼저다(247 과 같은 이유 — 안 가져오는데 되돌리기 기록만 쌓이면 안 된다). */
+      const kc = await serverKeepCheck(cand);
+      if (!kc.ok) {
+        showToast("⚠ 지금은 서버를 못 읽어 킵을 불러올 수 없습니다 — 잠시 뒤 다시 눌러 주세요");
+        return;
+      }
+      if (kc.gone.length) {
+        showToast(`⚠ 「${kc.gone.join(", ")}」 킵은 다른 기기에서 지워져 불러오지 않았습니다 — 킵 목록을 서버 기준으로 맞췄습니다`);
+        if (keepSrvOk.current) adoptServerKeeps(kc.r);
+        cand = cand.filter(o => !kc.gone.includes(o.nick));
+        if (!cand.length) return;
+      }
       /* ⭐⭐ 안전장치 247 (2026-09-12 35차 · 설계안 §5-103 · 미결 63 · 📌 사장님 결정 「가」)
          🔴 무엇을 막나 — 243 은 «자동 이월»에만 걸려 있었다. 두 경로는 «서로 겹치지 않는다»:
             · 자동 이월 : 오늘 «주문이 있는» 손님(`mine.has`)  · 오늘 날짜만
@@ -11792,7 +11881,7 @@ function App() {
     style: {
       marginTop: 6
     }
-  }, "지금 화면에 있는 주문 ", srvPick.localCount, "건은 ", /*#__PURE__*/React.createElement("b", null, "앞 날짜의 내용"), "입니다. 어떻게 할까요?"), !moveOpen ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+  }, srvPick.from ? /*#__PURE__*/React.createElement(React.Fragment, null, "지금 화면에 있는 주문 ", srvPick.localCount, "건은 ", /*#__PURE__*/React.createElement("b", null, "앞 날짜의 내용"), "입니다. 어떻게 할까요?") : srvPick.localCount > 0 ? /*#__PURE__*/React.createElement(React.Fragment, null, "지금 화면에 있는 주문 ", srvPick.localCount, "건은 ", /*#__PURE__*/React.createElement("b", null, "방금 불러온 파일(또는 이 PC 에 남아 있던 내용)"), "입니다.", /*#__PURE__*/React.createElement("br", null), "⚠ 파일을 ", /*#__PURE__*/React.createElement("b", null, "이 날짜로 올리려는 것"), "이면 아래 「아니요 — … 옮기려는 것입니다」를 누르세요. 「빈 방송으로 시작」을 누르면 이 주문 ", srvPick.localCount, "건은 화면에서 사라집니다(↩ 되돌리기에는 남습니다).") : /*#__PURE__*/React.createElement(React.Fragment, null, "지금 화면은 비어 있습니다. 어떻게 할까요?")), !moveOpen ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     className: "rpfoot",
     style: {
       marginTop: 14
