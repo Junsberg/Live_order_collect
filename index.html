@@ -861,32 +861,39 @@ const isBlankDay = p => !!p && !(p.orders || []).length && !(p.products || []).l
       안 올리면 옛 규칙으로 만든 요약이 서버에 그대로 남는다. 본문은 안 바뀌었으니
       src_hash 로는 절대 못 잡는다 — 「틀린 걸 알아도 어느 날짜가 틀렸는지」 못 찾게 된다.
    1 = 2026-07-28 최초 (킵 제외 · 차수 마감분 포함 · noFee 4종 · 환불 분리) */
-const CALC_VER = 9; /* ⭐⭐ 2026-12-24 47차 (안전장치 279 · 📌 사장님) — **«조건부 무료배송»이 생겼다.**
-                          설정에서 켜면 «그 차수 상품금액 합계(쿠폰 뒤)가 기준 이상인 사람»의 배송비가 0이 된다.
-                          ⚠ 켜지 않은 날(= 지난 방송 전부)은 계산이 «한 글자도» 안 바뀐다 — 영향받는 날짜는 «켠 채로 열린 날»뿐이다.
-                          ⚠ 그래도 올린 이유: 새로고침 안 한 PC(옛 코드)가 «켠 날»을 옛 규칙으로 요약해 올리면
-                            `src_hash`(본문 지문)로는 못 잡는다 — 번호가 다르면 「계산 규칙 8↔9」로 드러난다(money-rules §4).
-                          ⚠ 부작용: 지난 날짜(8) 요약본에는 「계산 규칙 8↔9」 안내가 «뜰 수 있다» — 금액은 그대로인 의도한 표시다.
-                       ⭐⭐ 2026-11-12 45차 (안전장치 265 · 📌 사장님) — **입금 판정이 «주문 단위»가 되었다.**
-                          전에는 «사람 단위»라, 1차 입금·출고 뒤 같은 손님의 2차 주문이 미입금이어도 2차 상품값·배송비가
-                          입금(`paid_goods`·`paid_ship_fee`·`paid_orders`)으로 잡혔다. 이제 입금된 차수만 센다.
-                          ⚠ 영향받는 날짜는 «출고 뒤 같은 손님이 미입금으로 재주문(또는 반대)한 날»뿐이다.
-                          ⚠ 그 날짜를 열어 다시 저장해야 요약본이 갱신된다. 그 전까지 「계산 규칙 7↔8」이 뜬다 — 의도한 표시다.
-                       ⭐⭐ 2026-08-25 23차 — **2차 출고는 배송비를 «두 번» 받는다** (미결 29 · 사장님 결정).
-                          전에는 「배송비 내는 사람 수 × 단가」라 두 번 나가도 한 건만 잡혔다.
-                          이제 `feeOfAll`(차수마다 쌓인 값)을 합한다. **금액이 실제로 달라진다.**
-                          ⚠ 영향받는 날짜는 «2차 출고가 있던 날»뿐이다 — 실서버 실측 2026-07-27 「드리맘」 1건.
-                          ⚠ 그 날짜를 열어 다시 저장해야 요약본이 갱신된다. 그 전까지 「계산 규칙이 다릅니다」가 뜬다.
-                       ⭐ 2026-08-14 16차 — 「주문 건수」가 «취소만» 뺀 값이 되었다 (미결 16 해소).
-                          전에는 킵을 뺐다 — 킵을 넣는 상품 매출과 서로 다른 집합을 세고 있었다.
-                          금액 자체는 안 바뀌지만 요약본 값이 바뀌므로 판 번호를 올린다 (money-rules §4).
-                          ⚠ 지난 날짜 요약본은 그 날짜를 열어 다시 저장해야 갱신된다.
-                            그 전까지는 회계에 「계산 규칙이 다릅니다」가 뜬다 — 의도한 표시다.
-                       ⭐ 2026-08-13 15차 — 미입금자를 회계에서 «통째로» 제외 (안전장치 175).
-                       ⭐ 2026-08-13 15차 — 「배송비 수입」도 «입금 기준»으로 (안전장치 174).
-                       ⭐ 2026-08-12 14차 — trkMissing 을 «사람» 단위로 바꿈 (안전장치 170).
-                       지난 8개 날짜 요약본은 calc_ver 1 로 남는다. 그 날짜를 열어 회계를 보면
-                       「계산 규칙이 다릅니다」 안내가 뜬다 — 그것이 이 번호의 «목적»이다. */
+const CALC_VER = 10; /* ⭐⭐ 2026-12-27 47차 (안전장치 283 · Fable 4차 점검 «결산·요약본» ①②③ · 📌 사장님 「123번만」) — **환불·미입금 출고 주변의 배송비·입금 판정이 바뀌었다.**
+                           ① 미입금 손님이 «2줄 이상»인 채 출고완료되면 둘째 줄부터 입금으로 잡히던 것(`donePaid` 가 머리 줄에만 있었다).
+                           ② 출고완료된 «머리 줄»을 부분환불하면 그 줄의 `doneFee` 가 같이 빠져 받은 배송비가 사라지던 것.
+                           ③ 상품을 «전부» 부분환불하고 배송비를 받는 상태(`allpart`)의 배송비가 어디에도 안 잡히던 것.
+                           ⚠ 영향받는 날짜는 «미입금 다줄 출고 · 마감 머리 줄 환불 · 상품 전부 부분환불»이 있던 날뿐이다(실서버 07-22 한 건 의심 · 나머지 76일은 본문에서 다시 세어도 그대로).
+                           ⚠ 그래도 올린 이유: 새로고침 안 한 PC(옛 코드)가 그런 날을 옛 규칙으로 요약해 올리면 `src_hash` 로는 못 잡는다(money-rules §4).
+                           ⚠ 부작용: 지난 날짜(9) 요약본에는 「계산 규칙 9↔10」 안내가 «뜰 수 있다» — 금액은 그대로인 의도한 표시다.
+                        ⭐⭐ 2026-12-24 47차 (안전장치 279 · 📌 사장님) — **«조건부 무료배송»이 생겼다.**
+                           설정에서 켜면 «그 차수 상품금액 합계(쿠폰 뒤)가 기준 이상인 사람»의 배송비가 0이 된다.
+                           ⚠ 켜지 않은 날(= 지난 방송 전부)은 계산이 «한 글자도» 안 바뀐다 — 영향받는 날짜는 «켠 채로 열린 날»뿐이다.
+                           ⚠ 그래도 올린 이유: 새로고침 안 한 PC(옛 코드)가 «켠 날»을 옛 규칙으로 요약해 올리면
+                             `src_hash`(본문 지문)로는 못 잡는다 — 번호가 다르면 「계산 규칙 8↔9」로 드러난다(money-rules §4).
+                           ⚠ 부작용: 지난 날짜(8) 요약본에는 「계산 규칙 8↔9」 안내가 «뜰 수 있다» — 금액은 그대로인 의도한 표시다.
+                        ⭐⭐ 2026-11-12 45차 (안전장치 265 · 📌 사장님) — **입금 판정이 «주문 단위»가 되었다.**
+                           전에는 «사람 단위»라, 1차 입금·출고 뒤 같은 손님의 2차 주문이 미입금이어도 2차 상품값·배송비가
+                           입금(`paid_goods`·`paid_ship_fee`·`paid_orders`)으로 잡혔다. 이제 입금된 차수만 센다.
+                           ⚠ 영향받는 날짜는 «출고 뒤 같은 손님이 미입금으로 재주문(또는 반대)한 날»뿐이다.
+                           ⚠ 그 날짜를 열어 다시 저장해야 요약본이 갱신된다. 그 전까지 「계산 규칙 7↔8」이 뜬다 — 의도한 표시다.
+                        ⭐⭐ 2026-08-25 23차 — **2차 출고는 배송비를 «두 번» 받는다** (미결 29 · 사장님 결정).
+                           전에는 「배송비 내는 사람 수 × 단가」라 두 번 나가도 한 건만 잡혔다.
+                           이제 `feeOfAll`(차수마다 쌓인 값)을 합한다. **금액이 실제로 달라진다.**
+                           ⚠ 영향받는 날짜는 «2차 출고가 있던 날»뿐이다 — 실서버 실측 2026-07-27 「드리맘」 1건.
+                           ⚠ 그 날짜를 열어 다시 저장해야 요약본이 갱신된다. 그 전까지 「계산 규칙이 다릅니다」가 뜬다.
+                        ⭐ 2026-08-14 16차 — 「주문 건수」가 «취소만» 뺀 값이 되었다 (미결 16 해소).
+                           전에는 킵을 뺐다 — 킵을 넣는 상품 매출과 서로 다른 집합을 세고 있었다.
+                           금액 자체는 안 바뀌지만 요약본 값이 바뀌므로 판 번호를 올린다 (money-rules §4).
+                           ⚠ 지난 날짜 요약본은 그 날짜를 열어 다시 저장해야 갱신된다.
+                             그 전까지는 회계에 「계산 규칙이 다릅니다」가 뜬다 — 의도한 표시다.
+                        ⭐ 2026-08-13 15차 — 미입금자를 회계에서 «통째로» 제외 (안전장치 175).
+                        ⭐ 2026-08-13 15차 — 「배송비 수입」도 «입금 기준»으로 (안전장치 174).
+                        ⭐ 2026-08-12 14차 — trkMissing 을 «사람» 단위로 바꿈 (안전장치 170).
+                        지난 8개 날짜 요약본은 calc_ver 1 로 남는다. 그 날짜를 열어 회계를 보면
+                        「계산 규칙이 다릅니다」 안내가 뜬다 — 그것이 이 번호의 «목적»이다. */
 
 /* 되돌리기 기록 정리 — 날짜 한도와 「용량」 한도를 함께 건다. ⭐ 0-5
    ⚠ 전에는 30일 한도만 있었다. 스냅샷 하나가 그 날짜 주문·고객·운송장·상품을 통째로 담으므로
@@ -3693,9 +3700,15 @@ function App() {
      ⚠ 매출·결산에서는 빼면 안 된다. 오늘 판 것은 맞기 때문이다. (아래 doneSales 로 다시 더한다) */
   const doneOrders = useMemo(() => orders.filter(o => o.done && !o.canceled), [orders]);
   const doneSales = useMemo(() => doneOrders.reduce((s, o) => s + o.price * o.qty, 0), [doneOrders]);
-  const doneFees = useMemo(() => doneOrders.reduce((s, o) => s + (Number(o.doneFee) || 0), 0), [doneOrders]);
+  /* ⭐⭐ 안전장치 283 (Fable 4차 점검 ② · 📌 사장님 「123번만」) — 배송비는 «환불된 마감 줄»에서도 센다(전체환불이 아닐 때).
+     🔴 배송비(`doneFee`)는 그 차수의 «머리 줄» 한 곳에만 붙는다. 그 줄을 «부분환불»하면 `doneOrders` 가 환불·취소된 줄을 빼면서
+        받은 배송비도 같이 빠졌다 — 같은 「부분환불(배송비 유지)」인데 어느 줄을 고르느냐로 4,000원이 달라졌다(재현함).
+     ⭐ 상품값(`doneSales` 등)은 그대로 «환불 안 된 줄만»이다. 배송비만 이 목록으로 센다. 전체환불(`refundAll`)은 배송비도 돌려주므로 뺀다.
+     ⚠ 일반 «취소»(환불 아님)된 마감 줄은 예전처럼 뺀다. */
+  const doneFeeOrders = useMemo(() => orders.filter(o => o.done && (!o.canceled || o.refund && !(customers[o.nick] && customers[o.nick].refundAll))), [orders, customers]);
+  const doneFees = useMemo(() => doneFeeOrders.reduce((s, o) => s + (Number(o.doneFee) || 0), 0), [doneFeeOrders]);
   const donePaidSales = useMemo(() => doneOrders.reduce((s, o) => s + (o.donePaid !== false ? o.price * o.qty : 0), 0), [doneOrders]);
-  const donePaidFees = useMemo(() => doneOrders.reduce((s, o) => s + (o.donePaid !== false ? Number(o.doneFee) || 0 : 0), 0), [doneOrders]);
+  const donePaidFees = useMemo(() => doneFeeOrders.reduce((s, o) => s + (o.donePaid !== false ? Number(o.doneFee) || 0 : 0), 0), [doneFeeOrders]);
   const doneNicks = useMemo(() => new Set(doneOrders.map(o => o.nick)), [doneOrders]);
   /* 차수 번호 — 마감된 차수가 n개면 지금 받고 있는 건 (n+1)차다.
      운송장은 「닉네임 + 차수」로 한 줄씩 남는다. 그래야 1차 송장이 2차에 덮이지 않는다. */
@@ -4184,8 +4197,32 @@ function App() {
     return c && c.paid && !noFee(c) && feeOf(o.nick) > 0;
   }).map(o => o.nick)).size, [activeOrders, customers, orders, shipFee, shipCost]);
   // ⚠ 마감된 차수도 오늘의 매출이다. 현재 차수 금액에 더해 상단바·결산이 하루 전체를 보이게 한다.
-  const totalWithShip = totalSales + shipPayNickCount * shipFee + doneSales + doneFees;
-  const paidWithShip = paidSales + paidShipPayNickCount * shipFee + donePaidSales + donePaidFees;
+  /* ⭐⭐ 안전장치 283 (Fable 4차 점검 ③ · 📌 사장님 「123번만」) — 상품은 «전부» 부분환불했지만 배송비는 받는 중(`allpart`)인 손님의 배송비.
+     🔴 살아 있는 주문이 하나도 없으면 그 손님은 `nicks`·`activeOrders` 에 안 들어가 `feeOf` 가 0 이 되었다 —
+        환불 때 「배송비는 받음」을 눌러도(안 눌러도 기본이 «받는 중») 그 배송비가 상단바·결산·요약본 어디에도 없었다
+        (소스 주석은 이 상태를 「상품은 다 환불했지만 배송비는 받는 중」이라고 적는다 · 실서버 07-22 에 이 상태 1건).
+     ⭐ 환불하는 «순간» 받은 배송비를 `customers[n].feeKept` 에 적어 둔다(`doRefund`) — 그날 받은 «사실»이라 나중에 배송비 단가나 무배 기준이 바뀌어도 변하지 않는다.
+        입금 안 한 손님 · 자동 무배/픽업/무료배송으로 «안 낸» 손님은 0 이다(받은 적이 없다).
+     ⭐ `allpart` 판정은 `refundStateOf` 와 «같은 조건»이다(환불 줄이 있고 · 살아 있는 줄이 없고 · 전체환불이 아님). 거기서 «다시 주문»이 들어오면 살아 있는 줄이 생겨 이 값은 쓰지 않는다.
+     ⚠ 전체환불(`refundAll`)은 배송비도 돌려주므로 0 이다. 이 값은 «열린 차수»의 몫이고, 마감 줄의 배송비는 위 `doneFeeOrders` 가 센다. */
+  const keptOpenFee = useMemo(() => {
+    const by = {};
+    orders.forEach(o => {
+      (by[o.nick] = by[o.nick] || []).push(o);
+    });
+    const m = {};
+    Object.keys(by).forEach(nick => {
+      const c = customers[nick];
+      if (!c || c.refundAll) return;
+      const list = by[nick];
+      if (!list.some(o => o.refund) || list.some(o => !o.canceled)) return; // refundStateOf 의 "allpart" 와 같은 조건
+      m[nick] = Math.max(0, Number(c.feeKept) || 0); // 0 이어도 «allpart 손님»으로 목록에는 둔다
+    });
+    return m;
+  }, [orders, customers]);
+  const keptOpenSum = Object.keys(keptOpenFee).reduce((t, n) => t + keptOpenFee[n], 0);
+  const totalWithShip = totalSales + shipPayNickCount * shipFee + doneSales + doneFees + keptOpenSum;
+  const paidWithShip = paidSales + paidShipPayNickCount * shipFee + donePaidSales + donePaidFees + keptOpenSum;
   // ⚠ 계산용 목록 = 「아직 안 보낸 주문」이 있는 사람. 마감분만 있는 사람은 정산할 금액이 없다.
   const nickList = useMemo(() => {
     const s = [];
@@ -5159,10 +5196,18 @@ function App() {
     const detail = gone.slice(0, 3).map(o => `${o.name}×${o.qty}`).join(", ") + (gone.length > 3 ? " 외" : "");
     showToast(`⚠ 「${n}」 ${whole ? "전체환불" : "부분환불"} — ${gone.length}건 ${won(amt)}원${whole ? ` + 배송비 ${won(shipFee)}원` : ""} · ${detail}`);
     // 상품이 전부 환불됐는데 배송비를 아직 받는 상태면 물어본다 (자동으로 정하지 않음)
-    if (!whole && !next.some(o => o.nick === n && !o.canceled)) setPromoteAsk({
-      nick: n,
-      amt
-    });
+    if (!whole && !next.some(o => o.nick === n && !o.canceled)) {
+      setPromoteAsk({
+        nick: n,
+        amt
+      });
+      /* ⭐⭐ 안전장치 283 ③ — 상품이 «전부» 환불되는 이 순간, 이 손님이 «받은 배송비»를 적어 둔다(위 `keptOpenFee` 주석).
+         ⚠ 입금한 손님만(`paid`) · 지금 실제로 매겨지던 배송비(`feeOf` — 자동 무배·픽업·무료배송이면 0)를 그대로. 안 낸 돈은 남기지 않는다. */
+      const c0 = cust(n);
+      setCust(n, {
+        feeKept: c0.paid ? Math.max(0, feeOf(n)) : 0
+      });
+    }
   };
   const promoteToAll = n => {
     setCust(n, {
@@ -5182,8 +5227,9 @@ function App() {
       refund: false
     } : o));
     setCust(n, {
-      refundAll: false
-    });
+      refundAll: false,
+      feeKept: 0
+    }); // ⭐ 283 — 되살아나면 «받은 배송비 기록»도 지운다(살아 있는 주문이 다시 배송비를 낸다)
     showToast(`✓ 「${n}」 환불을 취소했습니다 — 주문이 되살아납니다`);
   };
 
@@ -5506,12 +5552,16 @@ function App() {
           firstOf[o.nick] = true;
           /* 279 — 자동 무배 판정은 «마감 전» 주문(= 이 함수가 도는 시점의 `orders`)으로 한다. 마감되면 합계에서 빠진다. */
           const autoFree = !noFee(c) && autoFreeOf(o.nick);
+          /* ⭐⭐ 안전장치 283 (Fable 4차 점검 ① · 📌 사장님 「123번만」) — `donePaid`(입금 여부)는 «모든 줄»에 박는다.
+             🔴 전에는 머리 줄에만 박았다. 입금 판정(`paidOrderOf` · `paidOf` · `donePaidSales` …)은 `donePaid !== false`(= 값이 «없으면» 입금)라서
+                머리가 아닌 줄은 값이 없어 «입금»으로 잡혔다 — 미입금 손님이 2줄 이상인 채 출고되면 둘째 줄부터 입금 매출·입금 주문이 되었다
+                (재현함 · 실제 받은 돈 0원인데 상단바·결산·요약본이 똑같이 입금 20,000 이라 대조 경고도 안 떴다).
+             ⚠ 배송비(`doneFee`)·손님 칸 백업(`doneCust`)·자동무배 표식은 그대로 «머리 줄 한 곳»이다 — 이중으로 붙으면 배송비가 두 번 잡힌다(3790). */
           const extra = head ? {
             doneFee: noFee(c) || autoFree ? 0 : shipFee,
             ...(autoFree ? {
               doneAuto: true
             } : {}),
-            donePaid: !!c.paid,
             doneCust: {
               paid: !!c.paid,
               notified: !!c.notified,
@@ -5529,6 +5579,7 @@ function App() {
             doneSeq: x.seq,
             doneTrk: x.trk,
             doneAt: Date.now(),
+            donePaid: !!c.paid,
             ...extra
           };
         }
@@ -5793,8 +5844,11 @@ function App() {
           doneFee 는 그 차수의 「머리 주문」에만 붙는다. 하필 머리 주문을 잠금해제하면
           doneFee 가 사라지고, 열린 쪽은 wasDone 이라 배송비를 안 매기므로
           **받은 배송비가 통째로 증발한다.** unlockDone 이 wasDone.fee 에 보관해 둔 값을 쓴다. */
-    const doneFeeOf = n => doneOrders.filter(o => o.nick === n).reduce((t, o) => t + (Number(o.doneFee) || 0), 0);
-    const feeOfAll = n => feeOf(n) + doneFeeOf(n);
+    const doneFeeOf = n => doneFeeOrders.filter(o => o.nick === n).reduce((t, o) => t + (Number(o.doneFee) || 0), 0); // ⭐ 283 ② — 환불된 마감 줄의 배송비도 센다
+    /* ⭐ 283 ③ — 상품은 전부 환불했지만 배송비는 받는 중(`allpart`)인 손님: `nicks` 에는 없지만 «받은 배송비»는 여기서 센다. */
+    const keptNicks = Object.keys(keptOpenFee);
+    const keptOpenOf = n => keptOpenFee[n] || 0;
+    const feeOfAll = n => feeOf(n) + doneFeeOf(n) + keptOpenOf(n);
     /* ⭐ 2026-08-26 23차 — 「배송비를 몇 «건» 받았나」. 설명 글이 이것을 쓴다.
        🔴 전에는 설명 글이 「N명 × 단가」였는데, 2차 출고가 있는 날은 금액과 «안 맞았다»
           (2명 × 4,000 이라 적혀 있는데 실제는 12,000원 — 사장님이 보시면 계산이 안 맞는다).
@@ -5830,9 +5884,9 @@ function App() {
        ⭐ 판정을 새로 만들지 않는다 — 열린 차수는 `cust(n).paid`, 마감 차수는 `donePaid`(= `paidOrderOf` 와 같은 뜻)를 쓴다.
        ⚠ 반대 방향도 같다: 1차가 «미입금으로 출고»(donePaid=false)였고 2차를 입금했으면 2차만 입금이다.
        ⚠ `paidList`(사람 수 · 입금률)는 그대로 «사람 단위»다 — 「돈을 낸 사람이 몇 명인가」이지 금액이 아니다. */
-    const paidFeeOf = n => (cust(n).paid ? feeOf(n) : 0) + doneOrders.filter(o => o.nick === n && o.donePaid !== false).reduce((t, o) => t + (Number(o.doneFee) || 0), 0);
-    const paidFeeCountOf = n => (cust(n).paid && feeOf(n) > 0 ? 1 : 0) + doneOrders.filter(o => o.nick === n && o.donePaid !== false && (Number(o.doneFee) || 0) > 0).length;
-    const paidFeeList = nicks.filter(n => paidFeeOf(n) > 0); // 그중 «입금된 배송비가 있는» 사람
+    const paidFeeOf = n => (cust(n).paid ? feeOf(n) : 0) + doneFeeOrders.filter(o => o.nick === n && o.donePaid !== false).reduce((t, o) => t + (Number(o.doneFee) || 0), 0) + keptOpenOf(n); // ⭐ 283 — 환불된 마감 줄의 배송비 · 상품은 전부 환불했지만 받는 중인 배송비(받은 것만 적혀 있다)
+    const paidFeeCountOf = n => (cust(n).paid && feeOf(n) > 0 ? 1 : 0) + doneFeeOrders.filter(o => o.nick === n && o.donePaid !== false && (Number(o.doneFee) || 0) > 0).length + (keptOpenOf(n) > 0 ? 1 : 0);
+    const paidFeeList = [...nicks, ...keptNicks.filter(n => !nicks.includes(n))].filter(n => paidFeeOf(n) > 0); // 그중 «입금된 배송비가 있는» 사람 (283: 살아 있는 주문이 없어도 받은 배송비가 있으면 넣는다)
     /* ⭐⭐ 2026-08-13 15차 — 배송비 수입도 «입금 기준» (안전장치 174 · 미결 15)
           14차(안전장치 171)가 «상품 매출»만 입금 기준으로 옮기고 배송비는 그대로 뒀다.
           그래서 한 화면 안에 기준이 두 벌이었고, 배송 손익에 미입금자 배송비가 들어가
@@ -6008,6 +6062,7 @@ function App() {
       nicks,
       sumOf,
       qtyOf,
+      keptNicks,
       paidList,
       pickList,
       freeList,
@@ -6052,7 +6107,7 @@ function App() {
       unpaidAmtSum,
       orderCount
     };
-  }, [activeOrders, doneOrders, orders, customers, settleNickList, shipFee, shipCost, shipData]);
+  }, [activeOrders, doneOrders, doneFeeOrders, keptOpenFee, orders, customers, settleNickList, shipFee, shipCost, shipData]);
 
   /* ===== 서버 요약본 ⭐ 0-5
      ⚠ 숫자를 여기서 새로 세지 않는다. 전부 위 closing 에서 가져온다.
@@ -6151,7 +6206,8 @@ function App() {
       unpaidShipFee,
       paidFeeList,
       paidFeeCount,
-      orderCount
+      orderCount,
+      keptNicks
     } = closing; // ⭐ 14·15차 — 입금 기준 집계 · 16차 orderCount
     // ⚠ 상품별 집계는 closing.prodList 를 그대로 쓴다 — 여기서 다시 세지 않는다 (money-rules §1)
     /* ⚠ 킵만 있는 날도 뽑을 수 있어야 한다 — 받은 돈(keepPaid)이 「킵 보류」 절에 들어간다.
@@ -6252,7 +6308,7 @@ function App() {
 
     // 3) 고객별 정산 내역 (결제금액 큰 순)
     // ⚠ 전체환불자는 활성 주문이 0건이라 nicks 에 없다. 환불 기록이 사라지지 않도록 따로 붙인다.
-    const s3nicks = [...nicks, ...refundAllList.filter(n => !nicks.includes(n))];
+    const s3nicks = [...nicks, ...refundAllList.filter(n => !nicks.includes(n)), ...keptNicks.filter(n => !nicks.includes(n) && !refundAllList.includes(n) && feeOfAll(n) > 0)]; // ⭐ 283 ③ — 상품은 전부 환불했지만 받은 배송비가 남은 손님도 한 줄
     const s3 = [["닉네임", "이름", "연락처", "상품금액", "배송비", "총 결제금액", "입금", "환불", "수령방식", "안내", "주문건수", "수량", "상품내역", "현금영수증", "특이사항"]];
     const sortedNicks = s3nicks.sort((a, b) => sumOf(b) + feeOfAll(b) - (sumOf(a) + feeOfAll(a)) || a.localeCompare(b, "ko"));
     sortedNicks.forEach(n => {
