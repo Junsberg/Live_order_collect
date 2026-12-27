@@ -3022,8 +3022,16 @@ function App() {
           저장 게이트(1093줄)와 «같은 값»을 본다 — 판정을 두 벌로 만들지 않는다. */
     const str = liveStrOf(live);
     const dirty = viewDirty(str, live.place);
-    if (!vo && srvSyncedRef.current !== str) return;
-    if (!vo && srvPlaceRef.current !== live.place) return;
+    /* ⭐⭐ 안전장치 282 (Fable 3차 점검 ③ · 📌 사장님 승인) — 서버에 행이 «없던» 빈 날짜는 「안 올린 내 변경」이 아니다.
+       🔴 서버에 그 날짜 행이 없으면 `srvSyncedRef` 가 null 이라 «항상» 안 올린 변경으로 읽혀 폴링이 영영 받지 않았다.
+          남(사장)이 그 날짜를 만들어 올려도 이 기기는 0건 그대로였다(재현함 m_blankpoll.js · 24초 0→0) —
+          방송 시작 때 매니저 화면이 비어 보이는 원인이다. 데이터 유실은 아니다(저장은 rev 가 막는다).
+       ⭐ 판정을 새로 만들지 않는다 — 저장 게이트(`srvRevRef == null && isBlankDay`)와 «같은 값»이다.
+          그 게이트는 이런 날을 «올리지 않는다» — 올리지도 않는 빈 화면을 지키느라 받지 않을 이유가 없다.
+       ⚠ 한 글자라도 입력했으면(주문·상품·출고 자료·고른 것) 빈 날이 아니므로 예전처럼 안 덮는다. */
+    const blankNoRow = !vo && srvRevRef.current == null && srvSyncedRef.current == null && isBlankDay(live);
+    if (!vo && !blankNoRow && srvSyncedRef.current !== str) return;
+    if (!vo && !blankNoRow && srvPlaceRef.current !== live.place) return;
     pollBusy.current = true;
     try {
       lastPollAtRef.current = Date.now(); // ⭐ 194 — 실제로 읽은 자리
@@ -3037,7 +3045,9 @@ function App() {
       bumpNet(0, 0, true); // ⭐ 바이트는 rpc 래퍼가 «이미» 셌다 — 여기서는 «따라가기 횟수»만 올린다
       if (srvPick) return; // 기다리는 사이에 카드가 떴다
       if (liveRef.current.bdate !== live.bdate) return; // 기다리는 사이에 날짜가 바뀌었다
-      if (!vo && srvSyncedRef.current !== liveStrOf(liveRef.current)) return; // 기다리는 사이에 내가 입력했다 (266b)
+      /* ⭐ 282 — 기다리는 사이에 «빈 날이 아니게» 되었으면(내가 입력했다) 받지 않는다. 계속 빈 날이면 받는다. */
+      const stillBlankNoRow = !vo && srvRevRef.current == null && srvSyncedRef.current == null && isBlankDay(liveRef.current);
+      if (!vo && !stillBlankNoRow && srvSyncedRef.current !== liveStrOf(liveRef.current)) return; // 기다리는 사이에 내가 입력했다 (266b)
       const notNewer = srvRevRef.current != null && Number(r.rev) <= Number(srvRevRef.current);
       if (notNewer && !(vo && dirty)) return; // 새것이 아니다
       const before = (liveRef.current.orders || []).length;
@@ -4670,10 +4680,11 @@ function App() {
         그 손님 줄에 표식이 «하나도» 없으면 26차 이전 자료다 → 지금까지처럼 전부 잠근다.
         표식이 «하나라도» 있으면 그때부터 정확히 갈린다 — 표식 있는 줄만 잠근다.
      ⚠ 「받은 돈 > 0」은 **그대로 함께 본다**(204 ㉮) — 미입금 킵은 표식이 있어도 안 잠긴다. */
-  const withKeepLock = list => {
+  const withKeepLock = (list, custOf) => {
     const hasRef = new Set((list || []).filter(o => o.keepPaidRef).map(o => o.nick));
     return (list || []).map(o => {
-      if (!keepLockNeeded(o.nick)) return o;
+      /* ⭐ 안전장치 282 — 손님 칸을 «서버에서 방금 읽은 것»으로 줄 수 있다(없으면 이 기기의 킵 목록). */
+      if (!keepLockNeeded(o.nick, custOf ? custOf(o.nick) : undefined)) return o;
       if (hasRef.has(o.nick) && !o.keepPaidRef) return o; // 그 뒤에 담은 줄 — 돈을 안 받았다
       return {
         ...o,
@@ -10084,7 +10095,12 @@ function App() {
   const serverKeepCheck = async cand => {
     if (!serverOn()) return {
       ok: true,
-      gone: []
+      gone: [],
+      onSrv: new Set(),
+      fresh: {
+        orders: [],
+        customers: {}
+      }
     };
     const r = await keepsRpc("load_keeps");
     if (!r.ok) return {
@@ -10096,9 +10112,26 @@ function App() {
     return {
       ok: true,
       gone,
-      r
+      r,
+      onSrv,
+      fresh: keepsFromServer(r.list)
     };
   };
+  /* ⭐⭐ 안전장치 282 (Fable 3차 점검 «여러 기기 동시 사용» ① · 📌 사장님 승인) — 서버에 «남아 있는» 손님은 «서버 내용»으로 만든다.
+     🔴 281 은 «손님이 통째로 지워진» 경우만 막았다. 손님은 남아 있고 «줄이 지워졌거나 받은 돈이 기록된» 경우(다른 기기가 바꿨고
+        이 기기는 쉬는 중이거나 다른 날짜를 보고 있어 따라오지 못한 경우)는 낡은 로컬 목록으로 줄·손님 칸을 만들었다
+        → 지운 줄이 되살아나고 받은 돈이 0원으로 찍혔다. 다음 화면 변경 때 서버 킵까지 그 낡은 내용으로 덮였다
+        (재현함 m_keepstale.js · 이미 받은 14,000원을 다시 청구하게 된다).
+     ⭐ 방금 읽은 서버 내용(`kc.fresh`)으로 «줄»과 «손님 칸»을 만든다. 서버에 «없는» 손님(이 기기에서 새로 건 킵)은 이 기기 것을 그대로 쓴다.
+     ⚠ 거르는 조건(`keep`)은 호출한 쪽의 것을 그대로 쓴다 — 판정을 새로 만들지 않는다(자동 이월 = 오늘 주문 손님 · 이미 있는 줄 · 일부러 지운 줄 /
+        버튼 = 이미 화면에 있는 줄). 서버 내용에 «새로 생긴» 줄도 같은 조건을 통과하면 따라온다.
+     ⚠ 이 기기의 낡은 `keeps` 상태는 여기서 «고치지 않는다» — 안 올린 새 킵을 잃을 수 있다. 화면이 서버 내용으로 맞춰지면 킵 동기화가 맞춘다. */
+  const freshenKeepCand = (cand, kc, keep) => {
+    const nicks = new Set(cand.map(o => o.nick));
+    const srvPart = (kc.fresh.orders || []).filter(o => nicks.has(o.nick) && kc.onSrv.has(o.nick) && keep(o));
+    return [...cand.filter(o => !kc.onSrv.has(o.nick)), ...srvPart];
+  };
+  const keepCustOf = (kc, nk) => kc.onSrv.has(nk) ? (kc.fresh.customers || {})[nk] : (keeps.customers || {})[nk];
   useEffect(() => {
     if (!keepsLoaded.current || !loaded) return;
     if (bdate !== today) return;
@@ -10132,6 +10165,9 @@ function App() {
         cand = cand.filter(o => !kc.gone.includes(o.nick));
         if (!cand.length) return;
       }
+      /* ⭐⭐ 안전장치 282 — 서버에 남아 있는 손님은 «방금 읽은 서버 내용»으로 줄·손님 칸을 만든다(위 freshenKeepCand 주석). */
+      cand = freshenKeepCand(cand, kc, o => mine.has(o.nick) && !have.has(o.id) && !keepDropped.current.has(o.id));
+      if (!cand.length) return;
       /* ⭐⭐ 안전장치 243 — «다른 날짜에서 이미 출고완료»된 줄은 가져오지 않는다.
          🔴 2026-09-10 — 09-08 에 출고한 「사남매맘」 7건(70,700원)이 킵 목록에 «되살아나» 오늘로 딸려왔다.
             242 가 «되살아나는 길»을 막지만, 어떤 길로든 목록에 들어온 출고 줄은 여기서 한 번 더 막는다.
@@ -10152,7 +10188,7 @@ function App() {
         const dt = [...new Set(fresh.map(o => chk.done.get(o.id)).filter(Boolean))];
         showToast(`⚠ 「${nk.join(", ")}」 킵 목록의 ${fresh.length}건은 ${dt.join(", ") || "다른 날짜"} 에 «이미 출고»돼 가져오지 않았습니다 — 킵 목록을 확인해 주세요`);
       }
-      const add = withKeepLock(cand.filter(o => !chk.done.has(o.id)));
+      const add = withKeepLock(cand.filter(o => !chk.done.has(o.id)), nk => keepCustOf(kc, nk));
       if (!add.length) return;
       const nicks = [...new Set(add.map(o => o.nick))];
       setOrders(prev => {
@@ -10186,7 +10222,7 @@ function App() {
         };
         const off = [];
         nicks.forEach(nk => {
-          const src = (keeps.customers || {})[nk] || {};
+          const src = keepCustOf(kc, nk) || {}; // ⭐ 282 — 서버에 남아 있는 손님은 방금 읽은 서버 내용
           const cur = next[nk] || {};
           /* ⚠ 오늘 값이 우선이되, **돈이 걸린 칸은 지난 킵 값을 잃지 않는다.** */
           const kp = Number(cur.keepPaid) || Number(src.keepPaid) || 0;
@@ -10392,6 +10428,12 @@ function App() {
         cand = cand.filter(o => !kc.gone.includes(o.nick));
         if (!cand.length) return;
       }
+      /* ⭐⭐ 안전장치 282 — 서버에 남아 있는 손님은 «방금 읽은 서버 내용»으로(자동 이월과 «같은» freshenKeepCand). */
+      cand = freshenKeepCand(cand, kc, o => !exist.has(o.id));
+      if (!cand.length) {
+        showToast("불러올 킵 주문건이 없습니다.");
+        return;
+      }
       /* ⭐⭐ 안전장치 247 (2026-09-12 35차 · 설계안 §5-103 · 미결 63 · 📌 사장님 결정 「가」)
          🔴 무엇을 막나 — 243 은 «자동 이월»에만 걸려 있었다. 두 경로는 «서로 겹치지 않는다»:
             · 자동 이월 : 오늘 «주문이 있는» 손님(`mine.has`)  · 오늘 날짜만
@@ -10416,7 +10458,7 @@ function App() {
       }
       /* ⭐⭐ 안전장치 204 — 킵으로 «입금까지 받은» 분의 주문은 «잠근 채» 올린다.
             미입금 킵은 지금과 똑같이 그대로 올라온다 (사장님: 「미입금이라면 그냥 그대로」). */
-      const add = withKeepLock(cand.filter(o => !chk.done.has(o.id)));
+      const add = withKeepLock(cand.filter(o => !chk.done.has(o.id)), nk => keepCustOf(kc, nk));
       /* ⚠ 35차 — 가져올 것이 하나도 없으면 «아무것도 하지 않는다». 위에서 이미 알렸다.
             여기서 스냅샷·손님 칸 병합을 하면 「안 가져왔는데 킵 손님 칸만 생기는」 상태가 된다. */
       if (!add.length) {
@@ -10446,7 +10488,7 @@ function App() {
         /* ⚠ 35차 — 병합 대상은 «실제로 들어온 줄»의 닉네임이다(자동 이월과 «같은 규칙»).
               247 이 전부 걸러낸 손님까지 병합하면 주문 없이 킵 칸만 생긴다. */
         addNicks.forEach(nk => {
-          const src = (keeps.customers || {})[nk];
+          const src = keepCustOf(kc, nk); // ⭐ 282 — 서버에 남아 있는 손님은 방금 읽은 서버 내용
           /* ⭐⭐ 안전장치 208 (2026-08-31 26차 · 미결 44 · **사장님 실사용 보고**)
              🔴 전에는 `!next[nk]` 라, 오늘 그 손님 «칸이 이미 있으면» 킵 cust 를 «통째로 건너뛰었다».
                 그러면 킵으로 받아둔 돈(keepPaid)과 「배송비 이미 받음」(shipPaid)이 **안 따라온다.**
@@ -13909,6 +13951,12 @@ function App() {
       className: "chip pay" + (c.paid ? " on" : "") + (payOffArm === n ? " arm" : ""),
       onClick: () => {
         const on = !c.paid;
+        /* ⭐⭐ 안전장치 282 (Fable 3차 점검 ② · 📌 사장님 승인) — 킵 손님의 입금은 「직접 만진 것」이다(191 과 «같은 취급»).
+           🔴 191 은 지난 날짜에서 «직접 만진 킵»만 서버 킵 목록에 올린다(열기만 해서는 되살아나지 않게). 입금 칩은 그 «만짐»에
+              안 들어 있어서, 지난 날짜 화면에서 킵 손님 「입금」을 누르면 그날 자료엔 받은 돈이 기록되는데
+              서버 킵 목록은 받은 돈 0 · 표식 없음 그대로였다 → 다음 방송에서 불러오면 «미입금»으로 왔다(재현함 m_pastpay.js).
+           ⚠ 「누르기만 한」 경우(끄기 경고 첫 탭)는 바뀐 것이 없으므로 만진 것으로 치지 않는다(아래 갈래마다 따로 건다). */
+        if (on && c.keep) touchKeep(n);
         // ⚠ 킵 상태에서 입금하면 상품값 + 배송비를 함께 받는다.
         //    그 금액을 기록해둬야 다음에 배송비를 또 받지 않고, 추가분만 청구할 수 있다 (5-19).
         if (on && c.keep) {
@@ -13963,6 +14011,7 @@ function App() {
             setPayOffArm("");
             takeSnap(`입금 해제 직전 (${n} · 받은 돈 ${won(Number(c.keepPaid) || 0)}원 기록)`);
           }
+          touchKeep(n); // ⭐ 282 — 받은 돈 기록을 «지운» 것도 직접 만진 것이다(지난 날짜에서도 서버 킵 목록에 반영)
           /* 입금을 취소하면 이번에 기록한 금액도 되돌린다.
              ⚠ 「켤 때 더한 금액」을 기록해 두고 그것을 뺀다 (5-32).
                 sum + shipFee 로 추정하면 픽업·무료배송·배송비기입금 손님에게서
