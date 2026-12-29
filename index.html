@@ -739,6 +739,9 @@ const EMPTY_CUST = {
   cashReceipt: "",
   cashIssued: false
 };
+/* ⭐ 안전장치 284 — 손님 기록이 «비었는가». 모든 값이 false·0·빈 글자(공백뿐 포함)·빈 객체/배열이면 빈 기록이다.
+   `EMPTY_CUST` 에 없는 칸(refundAll·feeKept·wasDone 백업…)도 «값이 있으면» 내용으로 본다 — 목록을 따로 들고 있지 않으니 새 칸이 생겨도 안 샌다. */
+const isBlankCust = c => !c || Object.values(c).every(v => v == null || v === false || v === 0 || typeof v === "string" && v.trim() === "" || Array.isArray(v) && v.length === 0 || typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0);
 
 // 닉네임 비교용 키.
 // ⚠ 겉보기 똑같은 「썬달」이 두 명으로 갈리는 것만 막는다.
@@ -5284,8 +5287,24 @@ function App() {
       return false;
     }
     if (nn === oldNick) return true;
-    if (orders.some(o => o.nick === nn) || customers[nn]) {
+    /* ⭐⭐ 안전장치 284 (📌 사장님 실사용 보고 2026-12-29 · 결정: 「주문이 있는데 덮여씌워지면 대참사 · 주문도 없고 아무것도 없으면 닉네임이 바뀌게」)
+       🔴 전에는 `customers[nn]` 이 «있기만 해도» 막았다. 주문을 담으면 «빈 손님 기록»이 자동으로 생기고 「주문서 삭제」는 주문만 지우므로
+          (배송지를 남기려는 설계), 주문서를 지운 닉네임은 주문이 하나도 없는데도 「이미 있어 변경할 수 없어요」가 떴다(재현함 · `t_renameghost`).
+       ⭐ 이제 «진짜로 쓰이는 닉네임»만 막는다 — 셋 중 하나라도 있으면 막고, 셋 다 없을 때만 바꾼다:
+          ① 주문이 «하나라도»(취소·환불·출고완료 줄 포함) ② 운송장 기록(`shipData`) ③ 손님 기록에 «내용»(이름·연락처·주소·입금·킵·환불… 값이 하나라도 있음)
+       ⚠ 안 막는 «빈 기록»(모든 칸이 비었거나 false·0)은 옮겨 오는 옛 닉네임의 기록으로 «대체»된다 — 빈 기록이라 잃는 것이 없다.
+       ⚠ 주문이 있는 닉네임을 덮어쓰는 길은 «열지 않는다» — ①이 그 길을 막는 유일한 문이다. 이 순서(주문 → 운송장 → 손님 기록)를 바꾸지 마라. */
+    if (orders.some(o => o.nick === nn)) {
       showToast(`"${nn}" 닉네임이 이미 있어 변경할 수 없어요`);
+      return false;
+    }
+    if (shipData.some(d => d.nick === nn)) {
+      showToast(`"${nn}" 닉네임의 운송장 기록이 남아 있어 변경할 수 없어요`);
+      return false;
+    }
+    const gc = customers[nn];
+    if (gc && !isBlankCust(gc)) {
+      showToast(`"${nn}" 닉네임에 손님 정보(이름·주소·입금 기록 등)가 남아 있어 변경할 수 없어요`);
       return false;
     }
     setOrders(os => os.map(o => o.nick === oldNick ? {
@@ -5293,11 +5312,15 @@ function App() {
       nick: nn
     } : o));
     setCustomers(c => {
-      if (!c[oldNick]) return c;
+      const {
+        [nn]: _blank,
+        ...c2
+      } = c; // 284 — 빈 기록은 걷어낸다(위에서 «빈 기록»임을 확인했다)
+      if (!c2[oldNick]) return c2;
       const {
         [oldNick]: mv,
         ...rest
-      } = c;
+      } = c2;
       return {
         ...rest,
         [nn]: mv
@@ -5309,16 +5332,20 @@ function App() {
     } : d));
     // ⚠ 출고 선택(체크)도 닉네임 키다. 안 옮기면 체크가 풀려 그 사람만 조용히 출고 파일에서 빠진다.
     setShipSelected(s => {
-      if (!(oldNick in s)) return s;
+      const {
+        [nn]: _stale,
+        ...s2
+      } = s;
+      if (!(oldNick in s2)) return s2;
       const {
         [oldNick]: v,
         ...rest
-      } = s;
+      } = s2;
       return {
         ...rest,
         [nn]: v
       };
-    });
+    }); // 284 — 옛 닉네임이 남긴 체크가 새 닉네임에 붙지 않게 걷어낸다
     setTrkEdit(t => t && t.nick === oldNick ? {
       ...t,
       nick: nn
